@@ -13,8 +13,7 @@ export type UserProfile = Record<string, unknown> & {
     tenant_plan?: string | null;
     tenant_status?: string | null;
     effective_tenant_status?: string | null;
-    trial_ends_at?: string | null;
-    trial_days_left?: number | null;
+    is_on_free_plan?: boolean;
     access_restricted?: boolean;
     company_name?: string | null;
 };

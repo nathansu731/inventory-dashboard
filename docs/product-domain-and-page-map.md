@@ -63,6 +63,7 @@ Main purpose:
 - bring forecast-compatible data into the system
 - configure forecasting defaults
 - connect and manage external sources
+- preview the selected run's distinct-SKU usage against the workspace's remaining monthly allowance before uploading or starting a forecast
 
 Main sections:
 - data source configuration
@@ -72,6 +73,7 @@ Main sections:
 - advanced settings
 - connector import setup
 - source health / recent source activity
+- SKU forecast-usage preflight and quota blocking
 - run forecast actions
 - onboarding Copilot
 
@@ -121,7 +123,9 @@ Route:
 
 Main purpose:
 - tabular summary of the generated run outputs
-- validation and performance-oriented overview
+- show 30-day planned demand from the complete adjustment-aware forecast artifact
+- explain inventory risk using stock on hand, days of cover, and lead time
+- compare baseline quantity/revenue with scenario quantity/revenue when available
 
 Primary data:
 - `monthly_forecasts.json`
@@ -165,6 +169,7 @@ Main purpose:
 - compare base vs edited values
 
 This is the run-adjustment workflow rather than a model retraining workflow.
+The Scenario Builder owns the primary run action: price scenarios do not require grid edits or a price projection embedded in a legacy baseline artifact, while manual override scenarios require at least one edited adjustment cell. Price history is resolved and validated from the baseline run's original source snapshot by the scenario runtime.
 
 Main frontend area:
 - `components/forecast-editor/*`
@@ -178,6 +183,7 @@ Main purpose:
 - explain forecast quality and operational risk at run level and series level
 
 Main sections:
+- baseline/scenario run selection
 - KPI cards
 - trend charts
 - risk table / worklist
@@ -202,6 +208,7 @@ Route:
 Main purpose:
 - inspect a selected SKU/store in more depth
 - move from aggregate KPI interpretation into item-level detail
+- compare validation and adjustment-aware planned forecast values for a selected baseline or scenario run
 
 Main frontend area:
 - `components/kpi-navigator/*`
@@ -213,6 +220,7 @@ Route:
 
 Main purpose:
 - convert forecast outputs and inventory position into replenishment actions
+- compare baseline and scenario run effects through the shared run selector
 
 Main sections:
 - risk summary cards
@@ -255,6 +263,8 @@ Route:
 
 Main purpose:
 - manage saved report definitions and report snapshots
+- open and update an existing definition, save a working report as a new definition, or duplicate a library entry
+- download a saved definition and snapshot as JSON, CSV, or PDF
 
 Main frontend area:
 - `components/saved-reports/*`
@@ -291,7 +301,7 @@ Route:
 - `/account-and-subscription`
 
 Main purpose:
-- show plan state, trial state, billing actions, restore-access flow, and upgrade/change-plan behavior
+- show Free or paid plan state, monthly SKU-run usage, seat/store/history allowances, billing actions, and upgrade/change-plan behavior
 
 ### 15. Profile
 

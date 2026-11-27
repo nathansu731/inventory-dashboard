@@ -25,7 +25,7 @@ export type ReplenishmentRow = {
   horizonDemand: number
   estimatedOnHand: number
   onHandSource?: "provided" | "estimated" | "unknown"
-  daysOfCover: number
+  daysOfCover: number | null
   predictedStockoutDate: string | null
   reorderByDate: string | null
   recommendedReorderQty: number
@@ -108,7 +108,8 @@ const computeStdDev = (values: number[]) => {
   return Math.sqrt(variance)
 }
 
-const computeRiskTier = (daysOfCover: number, leadTimeDays: number, safetyStockDays: number): ReplenishmentRiskTier => {
+const computeRiskTier = (daysOfCover: number | null, leadTimeDays: number, safetyStockDays: number): ReplenishmentRiskTier => {
+  if (daysOfCover === null) return "Healthy"
   if (daysOfCover <= Math.max(3, Math.ceil(leadTimeDays * 0.6))) return "Critical"
   if (daysOfCover <= leadTimeDays) return "High"
   if (daysOfCover <= leadTimeDays + safetyStockDays) return "Medium"
@@ -116,15 +117,20 @@ const computeRiskTier = (daysOfCover: number, leadTimeDays: number, safetyStockD
 }
 
 const buildSeriesKey = (sku: string, store: string) => `${sku}::${store}`
+const buildInventoryLookupKey = (sku: string, store: string) =>
+  `${sku.trim().toLowerCase()}::${(store || "Unknown").trim().toLowerCase()}`
 
 const buildRiskReason = (
   risk: ReplenishmentRiskTier,
-  daysOfCover: number,
+  daysOfCover: number | null,
   leadTimeDays: number,
   safetyStockDays: number,
   onHandSource?: "provided" | "estimated" | "unknown"
 ) => {
   const inventoryNote = onHandSource === "estimated" ? " Inventory is estimated." : ""
+  if (daysOfCover === null) {
+    return `No positive forecast demand exists in the selected horizon, so days of cover is not applicable.${inventoryNote}`
+  }
   if (risk === "Critical") {
     return `Days of cover (${daysOfCover.toFixed(1)}) is below 60% of lead time (${leadTimeDays}d).${inventoryNote}`
   }
@@ -144,8 +150,6 @@ export const buildReplenishmentRows = (
   inventorySnapshot: InventorySnapshotLookup = {}
 ): ReplenishmentRow[] => {
   const today = new Date()
-  const tomorrow = addDays(today, 1)
-  const horizonEnd = addDays(tomorrow, Math.max(1, horizonDays) - 1)
 
   const rows: ReplenishmentRow[] = Object.entries(metadata).map(([seriesKey, meta]) => {
     const sku = meta.sku || seriesKey.split("::")[0] || seriesKey
@@ -155,13 +159,17 @@ export const buildReplenishmentRows = (
     const safetyStockDays = SAFETY_DAYS_BY_CLASS[abcClass] ?? SAFETY_DAYS_BY_CLASS.C
     const baseCoverDays = COVER_DAYS_PROXY_BY_CLASS[abcClass] ?? COVER_DAYS_PROXY_BY_CLASS.C
 
-    const series = dailyForecasts
+    // The forecast artifact is already positioned immediately after its data cutoff.
+    // Do not compare its dates with the wall clock: historical uploads still contain
+    // a valid forward forecast horizon even when those ISO dates precede today.
+    const seriesCandidates = dailyForecasts
       .filter((entry) => entry.sku === sku && (entry.store || "Unknown") === store)
-      .filter((entry) => {
-        const date = parseDate(entry.date)
-        return Boolean(date && date >= tomorrow && date <= horizonEnd)
-      })
+      .filter((entry) => Boolean(parseDate(entry.date)))
       .sort((a, b) => a.date.localeCompare(b.date))
+    const selectedDates = new Set(
+      Array.from(new Set(seriesCandidates.map((entry) => entry.date))).slice(0, Math.max(1, horizonDays))
+    )
+    const series = seriesCandidates.filter((entry) => selectedDates.has(entry.date))
 
     const demandSeries = series.map((entry) => Math.max(0, Number(entry.forecast ?? 0)))
     const avgDailyDemand = computeAvg(demandSeries)
@@ -171,14 +179,18 @@ export const buildReplenishmentRows = (
     const coverAdjustment = variability > 0.7 ? -3 : variability > 0.4 ? -2 : variability > 0.25 ? -1 : 1
     const estimatedCoverDays = Math.max(2, baseCoverDays + coverAdjustment)
     const estimatedOnHand = Math.round(avgDailyDemand * estimatedCoverDays)
-    const providedOnHand = inventorySnapshot[buildSeriesKey(sku, store)]?.onHand
+    // A snapshot row with no store is a valid SKU-wide inventory position.
+    // Prefer a specific SKU-location row when present, then fall back to it.
+    const providedOnHand =
+      inventorySnapshot[buildInventoryLookupKey(sku, store)]?.onHand ??
+      inventorySnapshot[buildInventoryLookupKey(sku, "Unknown")]?.onHand
     const effectiveOnHand = Number.isFinite(providedOnHand) ? Number(providedOnHand) : estimatedOnHand
     const onHandSource = Number.isFinite(providedOnHand) ? "provided" : "estimated"
-    const daysOfCover = avgDailyDemand > 0 ? effectiveOnHand / avgDailyDemand : 999
+    const daysOfCover = avgDailyDemand > 0 ? effectiveOnHand / avgDailyDemand : null
 
     const risk = computeRiskTier(daysOfCover, leadTimeDays, safetyStockDays)
     const predictedStockoutDate =
-      avgDailyDemand > 0 ? toIsoDate(addDays(today, Math.max(1, Math.floor(daysOfCover)))) : null
+      daysOfCover !== null ? toIsoDate(addDays(today, Math.max(1, Math.floor(daysOfCover)))) : null
     const reorderByDate =
       predictedStockoutDate && risk !== "Healthy"
         ? toIsoDate(addDays(parseDate(predictedStockoutDate) || today, -leadTimeDays))
@@ -198,14 +210,14 @@ export const buildReplenishmentRows = (
       horizonDemand: Math.round(horizonDemand),
       estimatedOnHand: Math.round(effectiveOnHand),
       onHandSource,
-      daysOfCover: Number(daysOfCover.toFixed(1)),
+      daysOfCover: daysOfCover === null ? null : Number(daysOfCover.toFixed(1)),
       predictedStockoutDate,
       reorderByDate,
       recommendedReorderQty,
       leadTimeDays,
       safetyStockDays,
       risk,
-      reason: buildRiskReason(risk, Number(daysOfCover.toFixed(1)), leadTimeDays, safetyStockDays, onHandSource),
+      reason: buildRiskReason(risk, daysOfCover === null ? null : Number(daysOfCover.toFixed(1)), leadTimeDays, safetyStockDays, onHandSource),
     }
   })
 

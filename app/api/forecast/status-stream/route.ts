@@ -63,7 +63,7 @@ export async function GET(request: Request) {
               push({ run })
             }
 
-            if (status === "DONE" || status === "FAILED") {
+            if (status === "DONE" || status === "FAILED" || status === "CANCELLED") {
               close()
               return
             }

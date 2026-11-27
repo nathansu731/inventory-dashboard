@@ -12,12 +12,18 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { ForecastRunSelector } from "@/components/forecasts/forecast-run-selector"
 import { fetchForecastResult } from "@/lib/forecasting"
-import { fetchForecastRuns, formatRunTimestamp, type ForecastRunOption } from "@/lib/forecast-runs"
+import { fetchForecastRuns, formatRunTimestamp, selectDefaultForecastRun, type ForecastRunOption } from "@/lib/forecast-runs"
 import { buildRunScopedUrl } from "@/lib/forecast-runs"
 import { getForecastApproval, listForecastApprovals, subscribeForecastApprovalChanges, type ApprovalMap } from "@/lib/forecast-approvals"
 import { getForecastMetadataDisplaySku, getForecastMetadataDisplayStore } from "@/lib/forecast-metadata"
 import { useForecastCopilot } from "@/components/copilot/forecast-copilot-provider"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
+import {
+  buildMergedDailyForecasts,
+  buildScenarioForecastTotals,
+  type ForecastValuesPayload,
+  type ScenarioForecastTotals,
+} from "@/lib/merged-forecast-views"
 
 type ForecastMetadata = {
   sku?: string
@@ -33,6 +39,10 @@ type DailyForecast = {
   store?: string
   date: string
   forecast: number
+  baseline_forecast?: number
+  forecast_adjustment?: number
+  baseline_revenue?: number
+  scenario_revenue?: number
 }
 
 type ReplenishmentSignal = {
@@ -40,6 +50,10 @@ type ReplenishmentSignal = {
   store?: string
   risk?: string
   reason?: string
+  daysOfCover?: number | null
+  onHand?: number
+  onHandSource?: "provided" | "estimated" | "unknown"
+  leadTimeDays?: number
 }
 
 type ReportSummary = {
@@ -72,6 +86,23 @@ type SummaryRow = {
   horizonForecast: number
   risk: string
   riskReason: string
+  daysOfCover: number | null
+  onHand: number | null
+  onHandSource: "provided" | "estimated" | "unknown"
+}
+
+const formatSigned = (value: number) => `${value >= 0 ? "+" : ""}${Math.round(value).toLocaleString()}`
+
+const formatCurrency = (value: number | null) =>
+  value === null
+    ? "Not available"
+    : new Intl.NumberFormat("en-AU", { style: "currency", currency: "AUD", maximumFractionDigits: 0 }).format(value)
+
+const riskClassName = (risk: string) => {
+  if (risk === "Critical") return "border-red-200 bg-red-100 text-red-800"
+  if (risk === "High") return "border-orange-200 bg-orange-100 text-orange-800"
+  if (risk === "Medium") return "border-yellow-200 bg-yellow-100 text-yellow-800"
+  return "border-green-200 bg-green-100 text-green-800"
 }
 
 export const ForecastingSummary = () => {
@@ -86,6 +117,7 @@ export const ForecastingSummary = () => {
   const [rows, setRows] = useState<SummaryRow[]>([])
   const [reportSummary, setReportSummary] = useState<ReportSummary | null>(null)
   const [approvalMap, setApprovalMap] = useState<ApprovalMap>({})
+  const [scenarioTotals, setScenarioTotals] = useState<ScenarioForecastTotals | null>(null)
   const [searchText, setSearchText] = useState("")
   const [selectedStore, setSelectedStore] = useState("all")
   const [selectedException, setSelectedException] = useState<"all" | "risk" | "adjusted" | "a-class">("all")
@@ -108,8 +140,9 @@ export const ForecastingSummary = () => {
     const loadRuns = async () => {
       const nextRuns = await fetchForecastRuns(25)
       setRuns(nextRuns)
-      if (!selectedRunId && nextRuns[0]?.runId) {
-        setSelectedRunId(nextRuns[0].runId)
+      const defaultRun = selectDefaultForecastRun(nextRuns)
+      if (!selectedRunId && defaultRun?.runId) {
+        setSelectedRunId(defaultRun.runId)
       }
     }
     void loadRuns()
@@ -133,17 +166,34 @@ export const ForecastingSummary = () => {
       setIsLoading(true)
       setError(null)
       try {
-        const [metadata, dailyForecasts, summary, replenishment] = await Promise.all([
+        const [metadata, dailyForecasts, forecastValues, summary, replenishment] = await Promise.all([
           fetchForecastResult<Record<string, ForecastMetadata>>(buildRunScopedUrl("/api/get-skus-metadata", selectedRunId)),
           fetchForecastResult<DailyForecast[]>(buildRunScopedUrl("/api/get-daily-forecasts", selectedRunId)),
+          fetchForecastResult<ForecastValuesPayload>(buildRunScopedUrl("/api/get-merged-sku-forecast-values", selectedRunId)),
           fetchForecastResult<ReportSummary>(buildRunScopedUrl("/api/get-report-summary", selectedRunId)),
           fetchForecastResult<{ items?: ReplenishmentSignal[] }>(
             buildRunScopedUrl("/api/get-replenishment-signals?horizon=30", selectedRunId)
           ),
         ])
 
+        // sku_forecast_values is the complete, adjustment-aware artifact. The
+        // daily artifact remains a fallback for legacy series only.
+        const mergedDailyForecasts = buildMergedDailyForecasts(forecastValues ?? {}, 30)
+        const mergedSeries = new Set(mergedDailyForecasts.map((row) => `${row.sku}::${row.store || "Unknown"}`))
+        const effectiveDailyForecasts = [
+          ...mergedDailyForecasts,
+          ...(dailyForecasts ?? [])
+            .filter((row) => !mergedSeries.has(`${row.sku}::${row.store || "Unknown"}`))
+            .map((row) => ({
+              ...row,
+              forecast: Number(row.forecast ?? 0),
+              baselineForecast: Number(row.baseline_forecast ?? row.forecast ?? 0),
+              forecastAdjustment: Number(row.forecast_adjustment ?? 0),
+            })),
+        ]
+
         const forecastBySeries = new Map<string, number>()
-        for (const row of dailyForecasts ?? []) {
+        for (const row of effectiveDailyForecasts) {
           const key = `${row.sku}::${row.store || "Unknown"}`
           forecastBySeries.set(key, (forecastBySeries.get(key) ?? 0) + Number(row.forecast ?? 0))
         }
@@ -153,24 +203,59 @@ export const ForecastingSummary = () => {
           riskBySeries.set(`${row.sku}::${row.store || "Unknown"}`, row)
         }
 
-        const nextRows: SummaryRow[] = Object.entries(metadata ?? {}).map(([seriesKey, value]) => ({
-          seriesKey,
-          sku: getForecastMetadataDisplaySku(seriesKey, value),
-          store: getForecastMetadataDisplayStore(seriesKey, value),
-          description: value.skuDesc ?? "",
-          forecastMethod: value.forecastMethod ?? "-",
-          abcClass: value.ABCclass ?? "C",
-          approved: getForecastApproval(approvalMap, getForecastMetadataDisplaySku(seriesKey, value), value.store),
-          horizonForecast: Math.round(forecastBySeries.get(seriesKey) ?? 0),
-          risk: String(riskBySeries.get(seriesKey)?.risk || "Healthy"),
-          riskReason: riskBySeries.get(seriesKey)?.reason || "No active replenishment exception.",
-        }))
+        const nextRows: SummaryRow[] = Object.entries(metadata ?? {}).map(([seriesKey, value]) => {
+          const sku = getForecastMetadataDisplaySku(seriesKey, value)
+          const store = getForecastMetadataDisplayStore(seriesKey, value)
+          const normalizedSeriesKey = `${sku}::${store || "Unknown"}`
+          const risk = riskBySeries.get(normalizedSeriesKey)
+          return {
+            seriesKey,
+            sku,
+            store,
+            description: value.skuDesc ?? "",
+            forecastMethod: value.forecastMethod ?? "-",
+            abcClass: value.ABCclass ?? "C",
+            approved: getForecastApproval(approvalMap, sku, value.store),
+            horizonForecast: Math.round(forecastBySeries.get(normalizedSeriesKey) ?? 0),
+            risk: String(risk?.risk || "Healthy"),
+            riskReason: risk?.reason || "No active replenishment exception.",
+            daysOfCover: typeof risk?.daysOfCover === "number" ? risk.daysOfCover : null,
+            onHand: typeof risk?.onHand === "number" ? risk.onHand : null,
+            onHandSource: risk?.onHandSource || "unknown",
+          }
+        })
 
         nextRows.sort((a, b) => b.horizonForecast - a.horizonForecast || a.seriesKey.localeCompare(b.seriesKey))
         setRows(nextRows)
+        const mergedTotals = buildScenarioForecastTotals(forecastValues ?? {}, 30)
+        if (mergedTotals.horizonDays > 0) {
+          setScenarioTotals(mergedTotals)
+        } else {
+          const selectedDates = Array.from(new Set((dailyForecasts ?? []).map((row) => row.date))).sort().slice(0, 30)
+          const selectedDateSet = new Set(selectedDates)
+          const selectedDailyRows = (dailyForecasts ?? []).filter((row) => selectedDateSet.has(row.date))
+          const baselineQuantity = selectedDailyRows.reduce((sum, row) => sum + Number(row.baseline_forecast ?? row.forecast ?? 0), 0)
+          const scenarioQuantity = selectedDailyRows.reduce((sum, row) => sum + Number(row.forecast ?? 0), 0)
+          const revenueRows = selectedDailyRows.filter(
+            (row) => Number.isFinite(Number(row.baseline_revenue)) && Number.isFinite(Number(row.scenario_revenue))
+          )
+          const baselineRevenue = revenueRows.length > 0 ? revenueRows.reduce((sum, row) => sum + Number(row.baseline_revenue), 0) : null
+          const scenarioRevenue = revenueRows.length > 0 ? revenueRows.reduce((sum, row) => sum + Number(row.scenario_revenue), 0) : null
+          setScenarioTotals({
+            baselineQuantity,
+            scenarioQuantity,
+            quantityDelta: scenarioQuantity - baselineQuantity,
+            baselineRevenue,
+            scenarioRevenue,
+            revenueDelta: baselineRevenue !== null && scenarioRevenue !== null ? scenarioRevenue - baselineRevenue : null,
+            adjustedSeriesCount: 0,
+            horizonDays: selectedDates.length,
+          })
+        }
         setReportSummary(summary)
       } catch (e) {
         setRows([])
+        setScenarioTotals(null)
         setReportSummary(null)
         setError(e instanceof Error ? e.message : "Failed to load forecasting summary")
       } finally {
@@ -282,10 +367,25 @@ export const ForecastingSummary = () => {
         <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-5">
           <Card className="gap-2 py-2"><CardHeader><CardDescription>Total Series</CardDescription><CardTitle>{stats.totalSeries}</CardTitle></CardHeader><CardContent className="text-xs text-muted-foreground">{stats.stores} stores covered</CardContent></Card>
           <Card className="gap-2 py-2"><CardHeader><CardDescription>Approved Series</CardDescription><CardTitle>{stats.approved}</CardTitle></CardHeader><CardContent className="text-xs text-muted-foreground">Current approval state across SKU-location rows</CardContent></Card>
-          <Card className="gap-2 py-2"><CardHeader><CardDescription>30-Day Forecast</CardDescription><CardTitle>{stats.totalForecast.toLocaleString()}</CardTitle></CardHeader><CardContent className="text-xs text-muted-foreground">Summed from daily forecast output</CardContent></Card>
-          <Card className="gap-2 py-2"><CardHeader><CardDescription>Replenishment Exceptions</CardDescription><CardTitle>{stats.risky}</CardTitle></CardHeader><CardContent className="text-xs text-muted-foreground">High, medium, or critical stock risk</CardContent></Card>
+          <Card className="gap-2 py-2"><CardHeader><CardDescription>30-Day Planned Demand</CardDescription><CardTitle>{stats.totalForecast.toLocaleString()}</CardTitle></CardHeader><CardContent className="text-xs text-muted-foreground">Baseline forecast plus scenario overrides</CardContent></Card>
+          <Card className="gap-2 py-2"><CardHeader><CardDescription>Inventory Risk Exceptions</CardDescription><CardTitle>{stats.risky}</CardTitle></CardHeader><CardContent className="text-xs text-muted-foreground">Based on stock cover versus lead time</CardContent></Card>
           <Card className="gap-2 py-2"><CardHeader><CardDescription>A-Class Series</CardDescription><CardTitle>{stats.aClass}</CardTitle></CardHeader><CardContent className="text-xs text-muted-foreground">High-value items for planner focus</CardContent></Card>
         </div>
+
+        {selectedRun?.isScenario && scenarioTotals ? (
+          <Card className="border-blue-200">
+            <CardHeader>
+              <CardTitle className="text-base">30-Day Scenario Impact</CardTitle>
+              <CardDescription>Comparison with the parent run baseline for the same forecast window.</CardDescription>
+            </CardHeader>
+            <CardContent className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              <div><div className="text-xs text-muted-foreground">Baseline quantity</div><div className="text-xl font-semibold">{Math.round(scenarioTotals.baselineQuantity).toLocaleString()}</div></div>
+              <div><div className="text-xs text-muted-foreground">Scenario quantity</div><div className="text-xl font-semibold">{Math.round(scenarioTotals.scenarioQuantity).toLocaleString()} <span className="text-sm text-muted-foreground">({formatSigned(scenarioTotals.quantityDelta)})</span></div></div>
+              <div><div className="text-xs text-muted-foreground">Baseline revenue</div><div className="text-xl font-semibold">{formatCurrency(scenarioTotals.baselineRevenue)}</div></div>
+              <div><div className="text-xs text-muted-foreground">Scenario revenue</div><div className="text-xl font-semibold">{formatCurrency(scenarioTotals.scenarioRevenue)}{scenarioTotals.revenueDelta !== null ? <span className="text-sm text-muted-foreground"> ({formatSigned(scenarioTotals.revenueDelta)})</span> : null}</div></div>
+            </CardContent>
+          </Card>
+        ) : null}
 
         <div className="flex flex-wrap items-center gap-2 text-xs">
           <Badge variant={selectedException === "all" ? "default" : "outline"} className="cursor-pointer" onClick={() => setSelectedException("all")}>All series</Badge>
@@ -345,8 +445,8 @@ export const ForecastingSummary = () => {
                       <TableHead>Method</TableHead>
                       <TableHead>ABC</TableHead>
                       <TableHead>Approved</TableHead>
-                      <TableHead className="text-right">30d Forecast</TableHead>
-                      <TableHead>Risk</TableHead>
+                      <TableHead className="text-right">30d Planned Demand</TableHead>
+                      <TableHead>Inventory Risk</TableHead>
                       <TableHead>Reason</TableHead>
                       <TableHead className="text-right">Actions</TableHead>
                     </TableRow>
@@ -361,12 +461,14 @@ export const ForecastingSummary = () => {
                         <TableCell>{row.approved ? "Approved" : "Pending"}</TableCell>
                         <TableCell className="text-right">{row.horizonForecast.toLocaleString()}</TableCell>
                         <TableCell>
-                          <Badge variant={row.risk === "Healthy" ? "outline" : "destructive"}>{row.risk}</Badge>
+                          <Badge variant="outline" className={riskClassName(row.risk)}>{row.risk}</Badge>
                         </TableCell>
                         <TableCell className="max-w-[280px] text-xs text-muted-foreground">
                           <Tooltip>
                             <TooltipTrigger asChild><span className="block truncate">{row.riskReason}</span></TooltipTrigger>
-                            <TooltipContent className="max-w-sm">{row.riskReason}</TooltipContent>
+                            <TooltipContent className="max-w-sm">
+                              {row.riskReason} {row.onHand !== null ? `${row.onHand.toLocaleString()} units on hand (${row.onHandSource}); ` : ""}{row.daysOfCover !== null ? `${row.daysOfCover.toFixed(1)} days of cover.` : ""}
+                            </TooltipContent>
                           </Tooltip>
                         </TableCell>
                         <TableCell className="text-right">

@@ -7,6 +7,7 @@ import { getAuthenticatedApiContext } from "@/lib/server-auth";
 import { appendDataSourceAudit } from "@/lib/data-source-audit";
 import { getTenantsTableName, resolveAwsRegion, writeTenantRecord } from "@/lib/data-sources";
 import { consumeTenantRateLimit } from "@/lib/tenant-rate-limit";
+import { getScenarioRunUsage } from "@/lib/scenario-run-usage";
 import {
     buildRestrictionErrorPayload,
     getQuarantineUploadKey,
@@ -29,6 +30,8 @@ export async function POST(req: Request) {
     const { idToken, cookiesToSet, errorResponse, tenantRecord, tokenCtx } = await getAuthenticatedApiContext();
     if (errorResponse || !idToken) return errorResponse!;
 
+    const body = await req.json();
+    const isScenarioArtifact = body?.purpose === "forecast_scenario";
     const tenantId = getTenantIdFromToken(idToken);
     if (!tenantId) {
         return withCookies(
@@ -86,7 +89,18 @@ export async function POST(req: Request) {
         );
     };
 
-    if (tenantRecord) {
+    if (tenantRecord && isScenarioArtifact) {
+        const usage = getScenarioRunUsage({ tenantRecord, plan: normalizeTenantPlan(tenantRecord.plan) });
+        if (usage.remaining === 0) {
+            return rejectRequest({
+                code: "SCENARIO_RUN_LIMIT_REACHED",
+                error: `This workspace has used all ${usage.limit} scenario runs for ${usage.monthKey}.`,
+                details: usage,
+                status: 429,
+                auditType: "scenario_run_limit_reached",
+            });
+        }
+    } else if (tenantRecord) {
         const plan = normalizeTenantPlan(tenantRecord.plan);
         const rateLimit = consumeTenantRateLimit({
             tenantRecord,
@@ -108,10 +122,18 @@ export async function POST(req: Request) {
         await persistTenantRecord();
     }
 
-    const body = await req.json();
     const filename = body?.filename as string | undefined;
     const contentType = body?.contentType as string | undefined;
     const fileSize = Number(body?.fileSize ?? 0);
+
+    if (isScenarioArtifact && (!Number.isFinite(fileSize) || fileSize <= 0 || fileSize > 256 * 1024)) {
+        return rejectRequest({
+            code: "UPLOAD_INVALID_FILE_SIZE",
+            error: "Scenario input must be a non-empty JSON file no larger than 256KB.",
+            status: 400,
+            auditType: "upload_rejected",
+        });
+    }
 
     if (!filename || !contentType) {
         return rejectRequest({
@@ -126,6 +148,14 @@ export async function POST(req: Request) {
     const lowerContentType = contentType.toLowerCase();
     const isCsv = lowerFilename.endsWith(".csv");
     const isJson = lowerFilename.endsWith(".json");
+
+    if (isScenarioArtifact && !isJson) {
+        return rejectRequest({
+            code: "UPLOAD_FILE_TYPE_NOT_ALLOWED",
+            error: "Scenario inputs must be uploaded as JSON.",
+            auditType: "upload_rejected",
+        });
+    }
 
     if (!isCsv && !isJson) {
         return rejectRequest({

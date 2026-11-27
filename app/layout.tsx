@@ -10,6 +10,11 @@ import { SubscriptionAccessGuard } from "@/components/subscription/subscription-
 export const metadata: Metadata = {
   title: "ARK Dashboard",
   description: "subscribe",
+  icons: {
+    icon: "/icon.png",
+    shortcut: "/icon.png",
+    apple: "/icon.png",
+  },
 };
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {

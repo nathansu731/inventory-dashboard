@@ -107,8 +107,13 @@ Batch completion updates DynamoDB counters. The batch that observes all batches 
 - `report_summary.json`
 - `replenishment_signals.json`
 - `sku_forecast_values.json`
+- `forecast_vintages.json`
 
-The aggregation guard prevents two batches from publishing competing final outputs. The dashboard uses the run-root artifacts only; it does not need to know whether the run was global or local.
+The aggregation guard prevents two batches from publishing competing final outputs. Run-scoped pages use these run-root artifacts and do not need to know whether the run was global or local.
+
+After completion, local and global run-root artifacts enter the same orchestrator-owned portfolio merge path. Forecast workers do not write a mutable tenant projection. The orchestrator builds an immutable fingerprinted portfolio version from completed baseline runs, incrementally reusing the preceding version when available. This keeps run artifacts isolated while making local-to-global, global-to-local, and repeated same-mode sequences deterministic.
+
+On Data Input, `Merge with current portfolio` updates uploaded SKU/location pairs and retains all others. `Replace current portfolio` is the explicit retirement operation: omitted pairs disappear from operational views, while their historical run artifacts remain selectable.
 
 ## Why SQS Polling Exists
 

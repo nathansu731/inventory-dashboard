@@ -55,15 +55,15 @@ export function NavUser({
   const avatar =
     user?.avatar || (typeof profile?.picture === "string" ? profile.picture : "")
   const planRaw =
+    (typeof profile?.tenant_plan === "string" && profile.tenant_plan) ||
     (typeof profile?.["custom:plan"] === "string" && profile["custom:plan"]) || ""
   const accessState = getSubscriptionAccessState({
     plan: planRaw || profile?.tenant_plan,
     tenantStatus: profile?.effective_tenant_status ?? profile?.tenant_status,
     subscriptionStatus: profile?.["custom:sub_status"],
-    trialEndsAt: profile?.trial_ends_at,
   })
   const appRole = typeof profile?.app_role === "string" ? profile.app_role : "admin"
-  const showUpgrade = appRole !== "manager" && accessState.plan === "launch"
+  const showUpgrade = appRole !== "manager" && (accessState.plan === "free" || accessState.plan === "launch")
 
   const initials = (displayName === "--" ? "" : displayName)
     .split(" ")

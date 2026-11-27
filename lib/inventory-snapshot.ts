@@ -54,7 +54,12 @@ const toFiniteNumber = (value: unknown) => {
   return Number.isFinite(parsed) ? parsed : null
 }
 
-export const buildInventorySeriesKey = (sku: string, store: string) => `${sku}::${store || "Unknown"}`
+// Inventory matching must be resilient to harmless casing/whitespace
+// differences between a sales file and an inventory export. A missing store is
+// deliberately represented by `unknown`; replenishment treats that as an
+// SKU-wide snapshot when an exact SKU-location value is unavailable.
+export const buildInventorySeriesKey = (sku: string, store: string) =>
+  `${sku.trim().toLowerCase()}::${(store || "Unknown").trim().toLowerCase()}`
 
 export const normalizeInventorySnapshotRow = (row: unknown): InventorySnapshotRow | null => {
   const input = typeof row === "object" && row ? (row as Record<string, unknown>) : null

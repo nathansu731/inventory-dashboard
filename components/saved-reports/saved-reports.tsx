@@ -7,7 +7,8 @@ import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { SavedReportsSearchBar } from "@/components/saved-reports/saved-reports-search-bar"
 import { SavedReportsTable } from "@/components/saved-reports/saved-reports-table"
-import { deleteSavedReports, readAllSavedReports, type SavedReportDefinition } from "@/lib/saved-reports"
+import { SavedReportDownloadDialog } from "@/components/saved-reports/saved-report-download-dialog"
+import { deleteSavedReports, readAllSavedReports, upsertSavedReport, type SavedReportDefinition } from "@/lib/saved-reports"
 
 export const SavedReports = () => {
     const router = useRouter()
@@ -15,6 +16,7 @@ export const SavedReports = () => {
     const [reports, setReports] = useState<SavedReportDefinition[]>([])
     const [searchTerm, setSearchTerm] = useState("")
     const [selectedReports, setSelectedReports] = useState<string[]>([])
+    const [downloadReport, setDownloadReport] = useState<SavedReportDefinition | null>(null)
     const [isLoading, setIsLoading] = useState(false)
     const [error, setError] = useState<string | null>(null)
 
@@ -57,32 +59,41 @@ export const SavedReports = () => {
         const totalRuns = reports.reduce((sum, report) => sum + (report.snapshot?.runCount ?? 0), 0)
         const totalScenarios = reports.reduce((sum, report) => sum + (report.snapshot?.scenarioCount ?? 0), 0)
         const highErrorSeries = reports.reduce((sum, report) => sum + (report.snapshot?.highErrorSeries ?? 0), 0)
-        const accuracyValues = reports
-            .map((report) => report.snapshot?.averageAccuracy)
+        const wmapeValues = reports
+            .map((report) => report.snapshot?.averageWmape)
             .filter((value): value is number => typeof value === "number" && Number.isFinite(value))
-        const avgAccuracy =
-            accuracyValues.length > 0 ? accuracyValues.reduce((sum, value) => sum + value, 0) / accuracyValues.length : null
-        return { reportCount, totalRuns, totalScenarios, highErrorSeries, avgAccuracy }
+        const avgWmape =
+            wmapeValues.length > 0 ? wmapeValues.reduce((sum, value) => sum + value, 0) / wmapeValues.length : null
+        return { reportCount, totalRuns, totalScenarios, highErrorSeries, avgWmape }
     }, [reports])
 
     const filteredIds = useMemo(() => filteredReports.map((report) => report.id), [filteredReports])
     const selectedInView = useMemo(() => selectedReports.filter((id) => filteredIds.includes(id)), [filteredIds, selectedReports])
 
-    const handleRunNow = (reportId: string) => {
+    const handleOpenReport = (reportId: string) => {
         router.push(`/reports?reportId=${encodeURIComponent(reportId)}`)
     }
 
-    const handleDownloadCriteria = (report: SavedReportDefinition) => {
-        const content = JSON.stringify(report, null, 2)
-        const blob = new Blob([content], { type: "application/json;charset=utf-8;" })
-        const url = URL.createObjectURL(blob)
-        const link = document.createElement("a")
-        link.href = url
-        link.setAttribute("download", `${report.name.replace(/\s+/g, "-").toLowerCase()}-criteria.json`)
-        document.body.appendChild(link)
-        link.click()
-        document.body.removeChild(link)
-        URL.revokeObjectURL(url)
+    const copyName = (report: SavedReportDefinition) => {
+        const names = new Set(reports.map((item) => item.name.toLowerCase()))
+        const base = `${report.name} (copy)`
+        if (!names.has(base.toLowerCase())) return base
+        let copyNumber = 2
+        while (names.has(`${report.name} (copy ${copyNumber})`.toLowerCase())) copyNumber += 1
+        return `${report.name} (copy ${copyNumber})`
+    }
+
+    const handleDuplicate = async (report: SavedReportDefinition) => {
+        try {
+            await upsertSavedReport({
+                name: copyName(report),
+                criteria: report.criteria,
+                snapshot: report.snapshot,
+            })
+            await loadReports()
+        } catch (e) {
+            setError(e instanceof Error ? e.message : "failed_duplicating_saved_report")
+        }
     }
 
     const handleSelectReport = (reportId: string, checked: boolean) => {
@@ -160,11 +171,11 @@ export const SavedReports = () => {
                 </div>
 
                 <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-5">
-                    <Card><CardHeader className="pb-2"><CardDescription>Saved Reports</CardDescription><CardTitle>{stats.reportCount}</CardTitle></CardHeader><CardContent className="text-xs text-muted-foreground">Reusable report definitions</CardContent></Card>
-                    <Card><CardHeader className="pb-2"><CardDescription>Captured Runs</CardDescription><CardTitle>{stats.totalRuns}</CardTitle></CardHeader><CardContent className="text-xs text-muted-foreground">Runs represented in snapshots</CardContent></Card>
-                    <Card><CardHeader className="pb-2"><CardDescription>Scenario Runs</CardDescription><CardTitle>{stats.totalScenarios}</CardTitle></CardHeader><CardContent className="text-xs text-muted-foreground">Edited child runs captured</CardContent></Card>
-                    <Card><CardHeader className="pb-2"><CardDescription>Avg Accuracy</CardDescription><CardTitle>{typeof stats.avgAccuracy === "number" ? `${stats.avgAccuracy.toFixed(1)}%` : "-"}</CardTitle></CardHeader><CardContent className="text-xs text-muted-foreground">Across saved snapshots</CardContent></Card>
-                    <Card><CardHeader className="pb-2"><CardDescription>High Error Series</CardDescription><CardTitle>{stats.highErrorSeries}</CardTitle></CardHeader><CardContent className="text-xs text-muted-foreground">Stored exception count</CardContent></Card>
+                    <Card className="gap-2 py-4"><CardHeader className="pb-2"><CardDescription>Saved Reports</CardDescription><CardTitle>{stats.reportCount}</CardTitle></CardHeader><CardContent className="text-xs text-muted-foreground">Reusable report definitions</CardContent></Card>
+                    <Card className="gap-2 py-4"><CardHeader className="pb-2"><CardDescription>Captured Runs</CardDescription><CardTitle>{stats.totalRuns}</CardTitle></CardHeader><CardContent className="text-xs text-muted-foreground">Runs represented in snapshots</CardContent></Card>
+                    <Card className="gap-2 py-4"><CardHeader className="pb-2"><CardDescription>Scenario Runs</CardDescription><CardTitle>{stats.totalScenarios}</CardTitle></CardHeader><CardContent className="text-xs text-muted-foreground">Edited child runs captured</CardContent></Card>
+                    <Card className="gap-2 py-4"><CardHeader className="pb-2"><CardDescription>Avg wMAPE</CardDescription><CardTitle>{typeof stats.avgWmape === "number" ? `${stats.avgWmape.toFixed(1)}%` : "-"}</CardTitle></CardHeader><CardContent className="text-xs text-muted-foreground">Primary forecast quality measure; lower is better</CardContent></Card>
+                    <Card className="gap-2 py-4"><CardHeader className="pb-2"><CardDescription>High Error Series</CardDescription><CardTitle>{stats.highErrorSeries}</CardTitle></CardHeader><CardContent className="text-xs text-muted-foreground">Stored exception count</CardContent></Card>
                 </div>
 
                 {error ? (
@@ -192,11 +203,13 @@ export const SavedReports = () => {
                         selectedReports={selectedReports}
                         handleSelectAll={handleSelectAll}
                         handleSelectReport={handleSelectReport}
-                        handleDownload={handleDownloadCriteria}
-                        handleRunNow={handleRunNow}
+                        handleDownload={setDownloadReport}
+                        handleOpen={handleOpenReport}
+                        handleDuplicate={(report) => void handleDuplicate(report)}
                         handleDeleteOne={(id) => void handleDeleteOne(id)}
                     />
                 )}
+                <SavedReportDownloadDialog report={downloadReport} onOpenChange={(open) => !open && setDownloadReport(null)} />
             </div>
         </div>
     )

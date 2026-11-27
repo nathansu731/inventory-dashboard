@@ -12,6 +12,7 @@ import { useProfile } from "@/hooks/use-profile";
 import type { AssistantUsagePayload } from "@/lib/forecast-assistant";
 import { getSubscriptionAccessState } from "@/lib/subscription-state";
 import type { ScenarioRunUsage } from "@/lib/scenario-run-usage";
+import type { ForecastUsage } from "@/lib/forecast-usage";
 
 const formatDate = (unixSeconds: number | undefined) => {
     if (!unixSeconds) return "--"
@@ -25,9 +26,9 @@ export const AccountDetailsSection = () => {
     const { profile } = useProfile()
     const [usage, setUsage] = useState<AssistantUsagePayload | null>(null)
     const [scenarioUsage, setScenarioUsage] = useState<ScenarioRunUsage | null>(null)
+    const [forecastUsage, setForecastUsage] = useState<ForecastUsage | null>(null)
     const [nextBillingDate, setNextBillingDate] = useState<string>("--")
     const [billingStatus, setBillingStatus] = useState<string>("--")
-    const [trialDaysLeft, setTrialDaysLeft] = useState<number | null>(null)
     const [companyName, setCompanyName] = useState("")
     const [companyNameMessage, setCompanyNameMessage] = useState<string | null>(null)
     const [isSavingCompanyName, setIsSavingCompanyName] = useState(false)
@@ -39,18 +40,23 @@ export const AccountDetailsSection = () => {
     const savedCompanyName = typeof profile?.company_name === "string" ? profile.company_name : ""
     const memberSince = typeof profile?.iat === "number" ? formatDate(profile.iat) : "--"
     const planRaw =
-        typeof profile?.["custom:plan"] === "string"
-            ? profile["custom:plan"]
-            : typeof profile?.tenant_plan === "string"
-                ? profile.tenant_plan
+        typeof profile?.tenant_plan === "string"
+            ? profile.tenant_plan
+            : typeof profile?.["custom:plan"] === "string"
+                ? profile["custom:plan"]
                 : ""
     const accessState = getSubscriptionAccessState({
         plan: planRaw,
         tenantStatus: profile?.effective_tenant_status ?? profile?.tenant_status,
         subscriptionStatus: profile?.["custom:sub_status"],
-        trialEndsAt: profile?.trial_ends_at,
     })
-    const plan = accessState.plan === "enterprise" ? "Enterprise" : accessState.plan === "professional" ? "Professional" : "Launch"
+    const plan = accessState.plan === "enterprise"
+        ? "Enterprise"
+        : accessState.plan === "professional"
+            ? "Professional"
+            : accessState.plan === "launch"
+                ? "Launch"
+                : "Free"
     const stripeCustomerIdRaw = profile?.["custom:stripe_cus_id"]
     const stripeSubscriptionIdRaw = profile?.["custom:stripe_sub_id"]
     const stripeCustomerId =
@@ -58,12 +64,8 @@ export const AccountDetailsSection = () => {
     const stripeSubscriptionId =
         typeof stripeSubscriptionIdRaw === "string" && stripeSubscriptionIdRaw !== "unknown" ? stripeSubscriptionIdRaw : ""
     const {
-        accessRestricted,
         billingStatusLabel,
-        isTrialing,
-        restoreAccessHref,
-        trialDaysLeft: accessTrialDaysLeft,
-        trialEndMs,
+        isOnFreePlan,
         upgradeHref,
     } = accessState
 
@@ -101,15 +103,18 @@ export const AccountDetailsSection = () => {
     useEffect(() => {
         const loadUsage = async () => {
             try {
-                const [assistantResponse, scenarioResponse] = await Promise.all([
+                const [assistantResponse, scenarioResponse, forecastResponse] = await Promise.all([
                     fetch("/api/assistant/usage", { cache: "no-store" }),
                     fetch("/api/forecast/scenario-usage", { cache: "no-store" }),
+                    fetch("/api/forecast/usage", { cache: "no-store" }),
                 ])
                 if (assistantResponse.ok) setUsage((await assistantResponse.json()) as AssistantUsagePayload)
                 if (scenarioResponse.ok) setScenarioUsage((await scenarioResponse.json()) as ScenarioRunUsage)
+                if (forecastResponse.ok) setForecastUsage((await forecastResponse.json()) as ForecastUsage)
             } catch {
                 setUsage(null)
                 setScenarioUsage(null)
+                setForecastUsage(null)
             }
         }
         void loadUsage()
@@ -119,16 +124,7 @@ export const AccountDetailsSection = () => {
         const loadBilling = async () => {
             if (!stripeCustomerId) {
                 setNextBillingDate("--")
-                if (isTrialing && trialEndMs) {
-                    setBillingStatus(billingStatusLabel)
-                    setTrialDaysLeft(accessTrialDaysLeft)
-                    setNextBillingDate(
-                        new Date(trialEndMs).toLocaleDateString("en-US", { year: "numeric", month: "long" })
-                    )
-                } else {
-                    setTrialDaysLeft(accessRestricted ? 0 : null)
-                    setBillingStatus(billingStatusLabel)
-                }
+                setBillingStatus(billingStatusLabel)
                 return
             }
 
@@ -149,19 +145,13 @@ export const AccountDetailsSection = () => {
                 const status = payload?.subscription?.status
                 setNextBillingDate(formatDate(typeof renewsAt === "number" ? renewsAt : undefined))
                 setBillingStatus(status ? String(status).replaceAll("_", " ") : billingStatusLabel)
-                if (String(status || "").toLowerCase() === "trialing" && typeof renewsAt === "number") {
-                    setTrialDaysLeft(Math.max(1, Math.ceil((renewsAt * 1000 - Date.now()) / (24 * 60 * 60 * 1000))))
-                } else {
-                    setTrialDaysLeft(accessRestricted ? 0 : null)
-                }
             } catch {
                 setNextBillingDate("--")
-                setTrialDaysLeft(accessRestricted ? 0 : null)
                 setBillingStatus(billingStatusLabel)
             }
         }
         void loadBilling()
-    }, [accessRestricted, accessTrialDaysLeft, billingStatusLabel, isTrialing, stripeCustomerId, stripeSubscriptionId, trialEndMs])
+    }, [billingStatusLabel, stripeCustomerId, stripeSubscriptionId])
 
     return (
         <Card className="mb-8 bg-card border-border">
@@ -182,8 +172,8 @@ export const AccountDetailsSection = () => {
                             <p>
                                 <span className="font-medium">Email:</span> {email}
                             </p>
-                            <div className="space-y-1 pt-2">
-                                <label htmlFor="company-name" className="font-medium">Company name</label>
+                            <div className="pt-2">
+                                <label htmlFor="company-name" className="block pb-[5px] font-medium">Company name</label>
                                 <div className="flex items-center gap-2">
                                     <Input
                                         id="company-name"
@@ -228,24 +218,22 @@ export const AccountDetailsSection = () => {
                             <span className="text-sm text-muted-foreground">{billingStatus === "--" ? "—" : billingStatus}</span>
                         </div>
                         <p className="text-sm text-muted-foreground">Next billing: {nextBillingDate}</p>
-                        {trialDaysLeft && trialDaysLeft > 0 && (
-                            <div className="mt-3 rounded-md border border-amber-300 bg-amber-50 p-3">
-                                <p className="text-sm text-amber-900">
-                                    You have {trialDaysLeft} day{trialDaysLeft === 1 ? "" : "s"} left in your {plan} free trial.
-                                </p>
+                        {isOnFreePlan && (
+                            <div className="mt-3 rounded-md border border-primary/30 bg-primary/5 p-3">
+                                <p className="text-sm text-card-foreground">Your Free plan never expires.</p>
                                 <Button asChild size="sm" className="mt-2">
-                                    <Link href={upgradeHref}>Upgrade Now</Link>
+                                    <Link href={upgradeHref}>Compare Paid Plans</Link>
                                 </Button>
                             </div>
                         )}
-                        {accessRestricted && (
-                            <div className="mt-3 rounded-md border border-red-300 bg-red-50 p-3">
-                                <p className="text-sm text-red-900">
-                                    Trial access has ended. Upgrade to restore forecasting, reporting, and dashboard access.
-                                </p>
-                                <Button asChild size="sm" className="mt-2">
-                                    <Link href={restoreAccessHref}>Restore Access</Link>
-                                </Button>
+                        {forecastUsage && (
+                            <div className="mt-3 text-sm text-muted-foreground">
+                                SKU runs ({forecastUsage.monthKey}):{" "}
+                                <span className="font-medium text-card-foreground">
+                                    {forecastUsage.skuRunsLimit === null
+                                        ? `${forecastUsage.skuRunsUsed.toLocaleString()}/Unlimited`
+                                        : `${forecastUsage.skuRunsUsed.toLocaleString()}/${forecastUsage.skuRunsLimit.toLocaleString()}`}
+                                </span>
                             </div>
                         )}
                         {usage && (

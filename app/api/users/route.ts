@@ -112,7 +112,7 @@ export async function GET() {
       canManageUsers: currentUserRole === "admin",
       summary: {
         plan,
-        seatLimit,
+        seatLimit: plan === "enterprise" ? null : seatLimit,
         seatsUsed,
         canInviteMore: seatsUsed < seatLimit,
         total: items.length,

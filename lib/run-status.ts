@@ -1,14 +1,17 @@
 const RUN_STATUS_LABELS: Record<string, string> = {
   DONE: "Completed",
   FAILED: "Failed",
+  CANCELLED: "Cancelled",
   RUNNING: "Running",
   PENDING: "Pending",
   QUEUED: "Queued",
+  DISPATCHING: "Dispatching",
 }
 
 const JOB_STATUS_LABELS: Record<string, string> = {
   completed: "Completed",
   failed: "Failed",
+  cancelled: "Cancelled",
   "in-progress": "In Progress",
   pending: "Pending",
 }

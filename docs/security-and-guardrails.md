@@ -26,12 +26,17 @@ Key files:
 Practical effect:
 - A user cannot reuse another tenant’s upload key or start a forecast run against another tenant’s raw data prefix.
 
-## 2. Subscription And Trial Access Restrictions
+## 2. Subscription And Plan Access Restrictions
 
 Implemented controls:
-- Restricted tenants are blocked server-side when a trial is expired and no paid access is active.
-- Frontend access and upgrade flows are guided using normalized subscription/trial state.
-- Plan normalization is consistent across the app: `launch`, `professional`, `enterprise`.
+- New tenants receive a non-expiring Free plan instead of a time-limited trial.
+- Frontend access and upgrade flows use normalized subscription and plan state.
+- Plan normalization is consistent across the app: `free`, `launch`, `professional`, `enterprise`.
+- Monthly SKU-run quotas are enforced atomically in the backend: Free `100`, Launch `2,500`, Professional `10,000`, and Enterprise unlimited under custom billing.
+- `/data-input` previews the distinct-SKU cost of the selected CSV or connector import, refreshes workspace usage immediately before upload, and disables forecast submission when that cost exceeds the remaining monthly allowance. Backend enforcement remains authoritative.
+- Seat limits are enforced when inviting users: Free `2`, Launch `5`, Professional `15`, Enterprise unlimited.
+- Distinct store limits are enforced across CSV forecasts, connector imports, backend forecast validation, and inventory snapshots: Free `1`, Launch `3`, Professional `6`, Enterprise unlimited.
+- Report and forecast-run history is restricted server-side: Free `2 months`, Launch `2 years`, Professional `5 years`, Enterprise unlimited.
 
 Key files:
 - `inventory-dashboard/lib/subscription-state.ts`
@@ -96,23 +101,33 @@ Practical effect:
 
 Implemented controls:
 
+### Free
+- Max rows: `25,000`
+- Max series: `100`
+- Max history span: `365` days
+- Max points per SKU-location series: `365`
+- Max stores per dataset: `1`
+
 ### Launch
 - Max rows: `50,000`
 - Max series: `250`
 - Max history span: `365` days
 - Max points per SKU-location series: `365`
+- Max stores per dataset: `3`
 
 ### Professional
 - Max rows: `150,000`
 - Max series: `1,500`
 - Max history span: `730` days
 - Max points per SKU-location series: `730`
+- Max stores per dataset: `6`
 
 ### Enterprise
 - Max rows: `300,000`
 - Max series: `5,000`
 - Max history span: `730` days
 - Max points per SKU-location series: `730`
+- Max stores per dataset: unlimited
 
 Key files:
 - `inventory-dashboard/lib/upload-guardrails.ts`
@@ -164,16 +179,19 @@ Implemented controls:
 Window: `15 minutes`
 
 ### Upload URL issuance
+- Free: `4`
 - Launch: `8`
 - Professional: `16`
 - Enterprise: `30`
 
 ### Forecast start
+- Free: `2`
 - Launch: `4`
 - Professional: `8`
 - Enterprise: `16`
 
 ### Manual connector sync
+- Free: `2`
 - Launch: `4`
 - Professional: `8`
 - Enterprise: `16`
@@ -186,7 +204,7 @@ Key files:
 - `inventory-dashboard/app/api/data-sources/[sourceId]/sync/route.ts`
 
 Practical effect:
-- Trial users and abusive clients cannot repeatedly hammer upload/start/sync flows without being throttled.
+- Free-plan users and abusive clients cannot repeatedly hammer upload/start/sync flows without being throttled.
 
 ## 10. Connector Import Guardrails
 
@@ -313,7 +331,7 @@ Current position:
 Highest-value next additions after launch:
 1. Escape spreadsheet formula-like cells on any CSV/XLSX export path.
 2. Add simple admin-visible metrics for rejected uploads and rate-limit hits.
-3. Add optional S3 quarantine scanning only if file types broaden beyond CSV/JSON or trial-user abuse rises materially.
+3. Add optional S3 quarantine scanning only if file types broaden beyond CSV/JSON or free-plan abuse rises materially.
 4. Add alerting if blocked uploads spike for a tenant.
 
 ## 18. Summary

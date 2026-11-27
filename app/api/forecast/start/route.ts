@@ -5,7 +5,7 @@ import { getAuthenticatedApiContext } from "@/lib/server-auth";
 import { appendDataSourceAudit } from "@/lib/data-source-audit";
 import { getTenantsTableName, resolveAwsRegion, writeTenantRecord } from "@/lib/data-sources";
 import { consumeTenantRateLimit } from "@/lib/tenant-rate-limit";
-import { consumeScenarioRun } from "@/lib/scenario-run-usage";
+import { consumeScenarioRun, getScenarioRunUsage } from "@/lib/scenario-run-usage";
 import {
     buildRestrictionErrorPayload,
     isQuarantineUploadKey,
@@ -55,6 +55,7 @@ export async function POST(req: Request) {
         openStatusColumnName,
         forecastHorizon,
         futureAssumptionsJson,
+        portfolioUpdateMode,
     } = body || {};
     if (!s3Bucket || !requestedS3Key) {
         return withCookies(NextResponse.json(buildRestrictionErrorPayload({
@@ -102,36 +103,38 @@ export async function POST(req: Request) {
         }));
     };
 
+    const isScenario = Boolean(adjustmentsKey);
+    let scenarioPlan: ReturnType<typeof normalizeTenantPlan> | null = null;
     if (tenantRecord) {
         const plan = normalizeTenantPlan(tenantRecord.plan);
-        const rateLimit = consumeTenantRateLimit({
-            tenantRecord,
-            action: "forecast_start",
-            plan,
-        });
-        if (!rateLimit.allowed) {
-            return rejectRequest({
-                code: "FORECAST_START_RATE_LIMITED",
-                error: `Too many forecast runs were started recently. Please wait ${rateLimit.retryAfterSeconds} seconds before trying again.`,
-                details: {
-                    limit: rateLimit.limit,
-                    windowSeconds: rateLimit.windowSeconds,
-                },
-                retryAfterSeconds: rateLimit.retryAfterSeconds,
-                auditType: "forecast_start_rate_limited",
-            });
-        }
-        await persistTenantRecord();
-
-        if (adjustmentsKey) {
-            const scenarioUsage = consumeScenarioRun({ tenantRecord, plan });
-            if (!scenarioUsage.allowed) {
+        scenarioPlan = plan;
+        if (isScenario) {
+            const scenarioUsage = getScenarioRunUsage({ tenantRecord, plan });
+            if (scenarioUsage.remaining === 0) {
                 return rejectRequest({
                     code: "SCENARIO_RUN_LIMIT_REACHED",
-                    error: `This workspace has used all ${scenarioUsage.usage.limit} scenario runs for ${scenarioUsage.usage.monthKey}.`,
-                    details: scenarioUsage.usage,
+                    error: `This workspace has used all ${scenarioUsage.limit} scenario runs for ${scenarioUsage.monthKey}.`,
+                    details: scenarioUsage,
                     auditType: "scenario_run_limit_reached",
                     status: 429,
+                });
+            }
+        } else {
+            const rateLimit = consumeTenantRateLimit({
+                tenantRecord,
+                action: "forecast_start",
+                plan,
+            });
+            if (!rateLimit.allowed) {
+                return rejectRequest({
+                    code: "FORECAST_START_RATE_LIMITED",
+                    error: `Too many forecast runs were started recently. Please wait ${rateLimit.retryAfterSeconds} seconds before trying again.`,
+                    details: {
+                        limit: rateLimit.limit,
+                        windowSeconds: rateLimit.windowSeconds,
+                    },
+                    retryAfterSeconds: rateLimit.retryAfterSeconds,
+                    auditType: "forecast_start_rate_limited",
                 });
             }
             await persistTenantRecord();
@@ -168,6 +171,7 @@ export async function POST(req: Request) {
             });
         }
     }
+    const resolvedAdjustmentsKey = adjustmentsKey === requestedS3Key ? s3Key : adjustmentsKey;
 
     const query = `
       mutation StartForecastRun($input: StartForecastInput!) {
@@ -193,7 +197,7 @@ export async function POST(req: Request) {
                 s3Bucket,
                 s3Key,
                 originalFilename,
-            adjustmentsKey,
+            adjustmentsKey: resolvedAdjustmentsKey,
             parentRunId,
             scenarioLabel,
             editedCellCount,
@@ -214,6 +218,7 @@ export async function POST(req: Request) {
                 openStatusColumnName,
                 forecastHorizon,
                 futureAssumptionsJson,
+                portfolioUpdateMode: portfolioUpdateMode === "replace" ? "replace" : "merge",
             }
         });
 
@@ -239,7 +244,19 @@ export async function POST(req: Request) {
                 status: statusForRestrictionCode(String(resultPayload.code || "UPLOAD_KEY_NOT_ALLOWED")),
             });
         }
-        return withCookies(NextResponse.json(startResult));
+        let scenarioUsage = null;
+        if (isScenario && tenantRecord && scenarioPlan) {
+            const consumed = consumeScenarioRun({ tenantRecord, plan: scenarioPlan });
+            if (consumed.allowed) {
+                scenarioUsage = consumed.usage;
+                try {
+                    await persistTenantRecord();
+                } catch (usageError) {
+                    console.error("scenario_usage_persist_failed", usageError);
+                }
+            }
+        }
+        return withCookies(NextResponse.json({ ...startResult, scenarioUsage }));
     } catch (err) {
         const message = err instanceof Error ? err.message : "appsync_error";
         return withCookies(NextResponse.json(buildRestrictionErrorPayload({

@@ -24,18 +24,33 @@ export async function GET(request: Request) {
         status
         result
       }
+      getDailyForecasts(runId: $runId) {
+        status
+        result
+      }
     }
   `
 
   const mergedJson = await appsyncRequest(idToken, mergedQuery, { runId })
   const mergedPayload = mergedJson?.data?.getMergedSkuForecastValues
   const metadataPayload = mergedJson?.data?.getSKUsMetadata
+  const dailyPayload = mergedJson?.data?.getDailyForecasts
   const mergedResult =
     typeof mergedPayload?.result === "string" ? JSON.parse(mergedPayload.result) : mergedPayload?.result
   const metadataResult =
     typeof metadataPayload?.result === "string" ? JSON.parse(metadataPayload.result) : metadataPayload?.result
+  const dailyResult =
+    typeof dailyPayload?.result === "string" ? JSON.parse(dailyPayload.result) : dailyPayload?.result
 
-  const dailyRows = buildMergedDailyForecasts({ items: mergedResult?.items ?? [] }, horizonDays)
+  const mergedDailyRows = buildMergedDailyForecasts({ items: mergedResult?.items ?? [] }, horizonDays)
+  const mergedSeries = new Set(mergedDailyRows.map((row) => buildInventorySeriesKey(row.sku, row.store || "Unknown")))
+  const artifactDailyRows = (Array.isArray(dailyResult) ? dailyResult : [])
+    .filter((row): row is { sku: string; store?: string; date: string; forecast: number } =>
+      Boolean(row && typeof row.sku === "string" && typeof row.date === "string" && Number.isFinite(Number(row.forecast)))
+    )
+    .filter((row) => !mergedSeries.has(buildInventorySeriesKey(row.sku, row.store || "Unknown")))
+    .map((row) => ({ ...row, forecast: Number(row.forecast) }))
+  const dailyRows = [...mergedDailyRows, ...artifactDailyRows]
   const inventorySnapshot = await loadInventorySnapshot(tokenCtx.tenantId)
   const inventoryBySeries = inventorySnapshot.rows.reduce<Record<string, { onHand: number; asOfDate?: string | null }>>((acc, row) => {
     acc[buildInventorySeriesKey(row.sku, row.store)] = { onHand: row.onHand, asOfDate: row.asOfDate }

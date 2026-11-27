@@ -7,11 +7,13 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 type DataQualityIndicatorProps = {
     uploadedFile: File | null
     isProcessing: boolean
+    dateFormat: string
 }
 
 type Assessment = {
     completeness: number
     dateIssueCount: number | null
+    dateValueCount: number
     rows: number
     columns: number
 }
@@ -41,18 +43,37 @@ const parseCsvLine = (line: string) => {
     return values
 }
 
-const isValidDate = (value: string) => {
-    if (!value) return false
-    const dayFirst = value.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/)
-    if (dayFirst) {
-        const date = new Date(Number(dayFirst[3]), Number(dayFirst[2]) - 1, Number(dayFirst[1]))
-        return date.getFullYear() === Number(dayFirst[3]) && date.getMonth() === Number(dayFirst[2]) - 1 && date.getDate() === Number(dayFirst[1])
-    }
-    const parsed = new Date(value)
-    return Number.isFinite(parsed.getTime())
+const isValidDate = (value: string, format: string) => {
+    const trimmed = value.trim()
+    if (!trimmed) return false
+
+    const normalizedFormat = format.toLowerCase().replace(/[^a-z]/g, "")
+    const match = normalizedFormat === "yyyymmdd"
+        // Keep this aligned with the forecast parser: both 2026-08-03 and
+        // 2026-8-3 are valid YYYY-MM-DD values.
+        ? trimmed.match(/^(\d{4})[/-](\d{1,2})[/-](\d{1,2})$/)
+        : trimmed.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/)
+    if (!match) return false
+
+    const [year, month, day] = normalizedFormat === "yyyymmdd"
+        ? [Number(match[1]), Number(match[2]), Number(match[3])]
+        : normalizedFormat === "mmddyyyy"
+            ? [Number(match[3]), Number(match[1]), Number(match[2])]
+            : [Number(match[3]), Number(match[2]), Number(match[1])]
+    const date = new Date(Date.UTC(year, month - 1, day))
+
+    return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day
 }
 
-export const DataQualityIndicator = ({ uploadedFile, isProcessing }: DataQualityIndicatorProps) => {
+const dateFormatLabel = (format: string) => {
+    if (format === "yyyy-mm-dd") return "YYYY-MM-DD"
+    if (format === "mm/dd/yyyy") return "MM/DD/YYYY"
+    return "DD/MM/YYYY"
+}
+
+const isDateHeader = (header: string) => header.trim().toLowerCase().replace(/[^a-z0-9]/g, "") === "date"
+
+export const DataQualityIndicator = ({ uploadedFile, isProcessing, dateFormat }: DataQualityIndicatorProps) => {
     const [assessment, setAssessment] = useState<Assessment | null>(null)
 
     useEffect(() => {
@@ -70,14 +91,18 @@ export const DataQualityIndicator = ({ uploadedFile, isProcessing }: DataQuality
                 (total, row) => total + headers.reduce((count, _, index) => count + (row[index]?.trim() ? 1 : 0), 0),
                 0,
             )
-            const dateIndex = headers.findIndex((header) => /date|day|period/i.test(header))
+            // Match the same explicit `date` header required by the forecast
+            // pipeline. A broad match can accidentally choose `day` or
+            // `weekday`, then report every otherwise-valid row as invalid.
+            const dateIndex = headers.findIndex(isDateHeader)
             const dateIssueCount = dateIndex < 0
                 ? null
-                : rows.reduce((count, row) => count + (row[dateIndex]?.trim() && !isValidDate(row[dateIndex]) ? 1 : 0), 0)
+                : rows.reduce((count, row) => count + (!isValidDate(row[dateIndex] ?? "", dateFormat) ? 1 : 0), 0)
 
             setAssessment({
                 completeness: expectedCells > 0 ? (populatedCells / expectedCells) * 100 : 0,
                 dateIssueCount,
+                dateValueCount: dateIndex < 0 ? 0 : rows.length,
                 rows: rows.length,
                 columns: headers.length,
             })
@@ -86,7 +111,7 @@ export const DataQualityIndicator = ({ uploadedFile, isProcessing }: DataQuality
         return () => {
             cancelled = true
         }
-    }, [uploadedFile])
+    }, [dateFormat, uploadedFile])
 
     if (!uploadedFile || isProcessing) return null
 
@@ -110,12 +135,12 @@ export const DataQualityIndicator = ({ uploadedFile, isProcessing }: DataQuality
                             </p>
                         </div>
                     </div>
-                    <div className="flex items-center gap-3 rounded-lg bg-yellow-50 p-4 dark:bg-yellow-950/20">
-                        <AlertCircle className="h-5 w-5 text-yellow-500" />
+                    <div className={`flex items-center gap-3 rounded-lg p-4 ${assessment?.dateIssueCount === 0 ? "bg-green-50 dark:bg-green-950/20" : "bg-yellow-50 dark:bg-yellow-950/20"}`}>
+                        {assessment?.dateIssueCount === 0 ? <CheckCircle className="h-5 w-5 text-green-500" /> : <AlertCircle className="h-5 w-5 text-yellow-500" />}
                         <div>
                             <p className="text-sm font-medium">Date Consistency</p>
                             <p className="text-xs text-muted-foreground">
-                                {!assessment ? "Checking uploaded file..." : assessment.dateIssueCount === null ? "No date field detected" : assessment.dateIssueCount === 0 ? "No invalid date values found" : `${assessment.dateIssueCount} invalid date value${assessment.dateIssueCount === 1 ? "" : "s"}`}
+                                {!assessment ? "Checking uploaded file..." : assessment.dateIssueCount === null ? "No date field detected" : assessment.dateIssueCount === 0 ? `All ${assessment.dateValueCount.toLocaleString()} date values match ${dateFormatLabel(dateFormat)}` : `${assessment.dateIssueCount} invalid or incorrectly formatted date value${assessment.dateIssueCount === 1 ? "" : "s"}`}
                             </p>
                         </div>
                     </div>

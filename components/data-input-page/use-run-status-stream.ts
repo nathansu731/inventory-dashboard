@@ -4,8 +4,8 @@ import type React from "react"
 export type StreamRunSummary = {
   runId?: string
   status?: string
-  createdAt?: string
-  updatedAt?: string
+  createdAt?: string | null
+  updatedAt?: string | null
   message?: string
 }
 
@@ -33,7 +33,7 @@ export const useRunStatusStream = (
             message: prev?.message || run.message,
           }))
           const normalizedStatus = String(run.status || "").toUpperCase()
-          if (normalizedStatus === "DONE" || normalizedStatus === "FAILED") {
+          if (normalizedStatus === "DONE" || normalizedStatus === "FAILED" || normalizedStatus === "CANCELLED") {
             stream.close()
           }
         }

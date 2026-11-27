@@ -34,6 +34,7 @@ Useful prod resources to know in advance:
   - backend-only forecast tables:
     - `forecast_runs_table`
     - `data_snapshots_table`
+    - `forecast_usage_table`
 
 ## App Checklist
 
@@ -72,20 +73,21 @@ Check:
   - `/account-and-subscription`
   - `/profile`
 
-### 4. Trial / Access State
+### 4. Free Plan / Access State
 
-For a brand new tenant, the default expected state is trial access.
+For a brand new tenant, the default expected state is permanent Free-plan access.
 
 Check in app:
 
 - account can access normal product pages
-- account is not immediately sent to an expired trial screen
-- `/account-and-subscription` shows a sensible default plan/trial state
+- account can access the product without an expiry date
+- `/account-and-subscription` shows the Free plan as current
 
 Expected initial values from current code:
 
-- tenant status: `trialing`
-- tenant plan: `launch`
+- tenant status: `active`
+- tenant plan: `free`
+- `isOnFreePlan=true`
 
 ### 5. Admin Signup Notification
 
@@ -159,10 +161,9 @@ Expected fields from current app behavior:
 - `tenantId`
 - `name`
 - `primaryUserEmail`
-- `status=trialing`
-- `plan=launch`
-- `trialStartedAt`
-- `trialEndsAt`
+- `status=active`
+- `plan=free`
+- `isOnFreePlan=true`
 - `createdAt`
 
 User state nuance:
@@ -177,7 +178,7 @@ User state nuance:
 
 ### `ENTITLEMENTS_TABLE`
 
-For a brand new trial account, this table may still be empty unless billing or entitlement sync has run.
+For a brand new Free account, this table may still be empty unless billing or entitlement sync has run.
 
 Check:
 
@@ -308,7 +309,7 @@ A production test account is in good shape if all of the following are true:
 
 - user can sign up, confirm, and log in
 - Cognito and SES mail use the production domain sender
-- `TENANTS_TABLE` contains a valid trial tenant record
+- `TENANTS_TABLE` contains a valid Free-plan tenant record
 - the user is attached to that tenant as admin
 - an upload can be created in the raw bucket
 - a forecast run can complete

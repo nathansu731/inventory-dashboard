@@ -36,8 +36,9 @@ export const PlanDetailsModal = ({
      }: PlanDetailsModalProps) => {
     const livePrice = selectedPlan ? planPrices?.[selectedPlan]?.displayPrice : undefined
     const livePriceId = selectedPlan ? planPrices?.[selectedPlan]?.priceId : undefined
-    const modalPrice = livePrice || (selectedPlan ? `${planDetails[selectedPlan].price}/month` : "")
-    const dueTodayPrice = livePrice ? livePrice.split("/")[0] : selectedPlan ? planDetails[selectedPlan].price : ""
+    const normalizedLivePrice = livePrice?.replace(/\.00(?=\/|$)/, "")
+    const modalPrice = normalizedLivePrice || (selectedPlan ? `${planDetails[selectedPlan].price}/month` : "")
+    const dueTodayPrice = normalizedLivePrice ? normalizedLivePrice.split("/")[0] : selectedPlan ? planDetails[selectedPlan].price : ""
     const [checkoutError, setCheckoutError] = useState<string | null>(null)
     const [isRedirectingToCheckout, setIsRedirectingToCheckout] = useState(false)
     const isEnterprise = selectedPlan === "enterprise"
@@ -71,7 +72,13 @@ export const PlanDetailsModal = ({
     }
 
     return (
-        <Dialog open={isModalOpen} onOpenChange={setIsModalOpen}>
+        <Dialog
+            open={isModalOpen}
+            onOpenChange={(open) => {
+                setIsModalOpen(open)
+                if (!open) handleCloseModal()
+            }}
+        >
             <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
                 {selectedPlan && (
                     <>

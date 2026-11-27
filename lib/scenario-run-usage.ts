@@ -11,12 +11,22 @@ export type ScenarioRunUsage = {
 }
 
 const SCENARIO_RUN_LIMITS: Record<TenantPlan, number | null> = {
+  free: 10,
   launch: 20,
-  professional: 30,
+  professional: 50,
   enterprise: null,
 }
 
-const monthKeyFor = (date = new Date()) => date.toISOString().slice(0, 7)
+const monthKeyFor = (date = new Date()) => {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: process.env.SCENARIO_USAGE_TIME_ZONE || "Australia/Melbourne",
+    year: "numeric",
+    month: "2-digit",
+  }).formatToParts(date)
+  const year = parts.find((part) => part.type === "year")?.value
+  const month = parts.find((part) => part.type === "month")?.value
+  return year && month ? `${year}-${month}` : date.toISOString().slice(0, 7)
+}
 
 const normalizeCount = (value: unknown) => {
   const count = Number(value)

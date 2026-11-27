@@ -35,10 +35,8 @@ Environment variables used directly by billing:
 - `STRIPE_WEBHOOK_SECRET`
 - `STRIPE_PRICE_ID_LAUNCH`
 - `STRIPE_PRICE_ID_PROFESSIONAL`
-- `STRIPE_PRICE_ID_ENTERPRISE`
 - `NEXT_PUBLIC_STRIPE_PRICE_ID_LAUNCH`
 - `NEXT_PUBLIC_STRIPE_PRICE_ID_PROFESSIONAL`
-- `NEXT_PUBLIC_STRIPE_PRICE_ID_ENTERPRISE`
 
 ## Account Activation
 
@@ -58,23 +56,22 @@ Do not assume the bare trust name by itself is the correct Stripe entity unless 
 
 ## Products And Prices
 
-Create or confirm three plan prices in the live Stripe account:
+Create or confirm two recurring plan prices in the live Stripe account:
 
 - Launch
 - Professional
-- Enterprise
+
+Enterprise uses a custom sales agreement and on-demand billing, so it does not require a public Stripe price.
 
 These become:
 
 - `STRIPE_PRICE_ID_LAUNCH`
 - `STRIPE_PRICE_ID_PROFESSIONAL`
-- `STRIPE_PRICE_ID_ENTERPRISE`
 
 The dashboard also exposes matching public price IDs:
 
 - `NEXT_PUBLIC_STRIPE_PRICE_ID_LAUNCH`
 - `NEXT_PUBLIC_STRIPE_PRICE_ID_PROFESSIONAL`
-- `NEXT_PUBLIC_STRIPE_PRICE_ID_ENTERPRISE`
 
 Recommended rule:
 
@@ -170,15 +167,12 @@ Stripe is flexible enough for negotiated or temporary tenant-specific deals.
 
 Supported approaches:
 
-- longer trials for specific tenants
 - lower prices for a fixed number of months
 - tenant-specific custom prices
 - grandfathered plans
 
 Recommended usage:
 
-- longer free trial:
-  per-subscription trial configuration
 - discounted first 6 months:
   subscription schedule or time-bounded discount
 - negotiated tenant-only pricing:
@@ -187,6 +181,8 @@ Recommended usage:
 Do not rely on public promotion codes for private negotiated contracts.
 
 Store the tenant’s special billing terms in your app/backend, not only in Stripe metadata.
+
+The product does not create Stripe trials. New accounts start on the application-managed, non-expiring Free plan and paid billing begins immediately at checkout.
 
 ## Prod Setup Checklist
 

@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server"
 import { clearInventorySnapshot, loadInventorySnapshot, normalizeInventorySnapshotRows, saveInventorySnapshot, type InventorySnapshotSourceType } from "@/lib/inventory-snapshot"
 import { withAuthCookies, getAuthenticatedApiContext } from "@/lib/server-auth"
+import { getPlanFileGuardrailLimits, normalizeTenantPlan } from "@/lib/upload-guardrails"
 
 const sanitizeDate = (value: unknown) => (typeof value === "string" && value.trim() ? value.trim() : null)
 
@@ -24,7 +25,7 @@ export async function GET() {
 }
 
 export async function POST(request: Request) {
-  const { cookiesToSet, errorResponse, tokenCtx } = await getAuthenticatedApiContext()
+  const { cookiesToSet, errorResponse, tenantRecord, tokenCtx } = await getAuthenticatedApiContext()
   if (errorResponse || !tokenCtx) return errorResponse!
 
   const payload = (await request.json().catch(() => null)) as {
@@ -37,6 +38,25 @@ export async function POST(request: Request) {
   const rows = normalizeInventorySnapshotRows(payload?.rows)
   if (rows.length === 0) {
     return withAuthCookies(NextResponse.json({ error: "inventory_snapshot_empty" }, { status: 400 }), cookiesToSet)
+  }
+
+  const plan = normalizeTenantPlan(tenantRecord?.plan)
+  const limits = getPlanFileGuardrailLimits(plan)
+  const storeCount = new Set(rows.map((row) => row.store || "Unknown")).size
+  if (limits.maxStores !== null && storeCount > limits.maxStores) {
+    return withAuthCookies(
+      NextResponse.json(
+        {
+          error: `This ${plan} plan supports ${limits.maxStores === 1 ? "a single store" : `up to ${limits.maxStores} stores`}. This inventory snapshot contains ${storeCount}.`,
+          code: "STORE_LIMIT_EXCEEDED",
+          plan,
+          storeCount,
+          maxStores: limits.maxStores,
+        },
+        { status: 409 },
+      ),
+      cookiesToSet,
+    )
   }
 
   const normalizedSourceType: InventorySnapshotSourceType =

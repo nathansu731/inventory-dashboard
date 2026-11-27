@@ -37,8 +37,12 @@ export async function GET() {
         let appRole: "admin" | "manager" = "admin";
         let tenantPlan: string | null = null;
         let tenantStatus: string | null = null;
-        let trialEndsAt: string | null = null;
+        let isOnFreePlan = false;
         let companyName: string | null = null;
+        let stripeCustomerId: string | null = null;
+        let stripeSubscriptionId: string | null = null;
+        let planInterval: string | null = null;
+        let hasTenantRecord = false;
 
         const tokenCtx = getTokenUserContext(idToken);
         const tableName = getTenantsTableName();
@@ -47,12 +51,16 @@ export async function GET() {
             const ddb = new DynamoDBClient({ region });
             const tenantRecord = await getTenantRecord(ddb, tableName, tokenCtx.tenantId);
             if (tenantRecord) {
+                hasTenantRecord = true;
                 const users = normalizeUsersMap(tenantRecord.users);
                 appRole = normalizeRole(roleForUser(users, tokenCtx.sub));
                 tenantPlan = typeof tenantRecord.plan === "string" ? tenantRecord.plan : null;
                 tenantStatus = typeof tenantRecord.status === "string" ? tenantRecord.status : null;
-                trialEndsAt = typeof tenantRecord.trialEndsAt === "string" ? tenantRecord.trialEndsAt : null;
+                isOnFreePlan = tenantRecord.isOnFreePlan === true || tenantRecord.plan === "free";
                 companyName = typeof tenantRecord.companyName === "string" ? tenantRecord.companyName.trim() || null : null;
+                stripeCustomerId = typeof tenantRecord.stripeCustomerId === "string" ? tenantRecord.stripeCustomerId : null;
+                stripeSubscriptionId = typeof tenantRecord.stripeSubId === "string" ? tenantRecord.stripeSubId : null;
+                planInterval = typeof tenantRecord.planInterval === "string" ? tenantRecord.planInterval : null;
             }
         }
 
@@ -60,20 +68,23 @@ export async function GET() {
             plan: tenantPlan ?? profile["custom:plan"],
             tenantStatus,
             subscriptionStatus: profile["custom:sub_status"],
-            trialEndsAt,
         });
 
         return withAuthCookies(NextResponse.json(
             {
                 profile: {
                     ...profile,
+                    "custom:plan": hasTenantRecord ? tenantPlan || "free" : profile["custom:plan"],
+                    "custom:plan_interval": hasTenantRecord ? planInterval || "unknown" : profile["custom:plan_interval"],
+                    "custom:stripe_cus_id": hasTenantRecord ? stripeCustomerId || "unknown" : profile["custom:stripe_cus_id"],
+                    "custom:stripe_sub_id": hasTenantRecord ? stripeSubscriptionId || "unknown" : profile["custom:stripe_sub_id"],
+                    "custom:sub_status": hasTenantRecord ? tenantStatus || "active" : profile["custom:sub_status"],
                     app_role: appRole,
                     company_name: companyName,
                     tenant_plan: tenantPlan,
                     tenant_status: tenantStatus,
                     effective_tenant_status: accessState.effectiveStatus || tenantStatus,
-                    trial_ends_at: trialEndsAt,
-                    trial_days_left: accessState.trialDaysLeft,
+                    is_on_free_plan: isOnFreePlan || accessState.isOnFreePlan,
                     access_restricted: accessState.accessRestricted,
                 },
             },

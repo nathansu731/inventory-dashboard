@@ -1,6 +1,6 @@
 import { format } from "date-fns"
 import React from "react"
-import { Download, Play, Trash2 } from "lucide-react"
+import { Copy, Download, Pencil, Trash2 } from "lucide-react"
 import type { CheckedState } from "@radix-ui/react-checkbox"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
@@ -18,7 +18,8 @@ type SavedReportsTableProps = {
     selectedReports: string[]
     handleSelectReport: (reportId: string, checked: boolean) => void
     handleDownload: (report: SavedReportDefinition) => void
-    handleRunNow: (reportId: string) => void
+    handleOpen: (reportId: string) => void
+    handleDuplicate: (report: SavedReportDefinition) => void
     handleDeleteOne: (reportId: string) => void
 }
 
@@ -51,7 +52,8 @@ export const SavedReportsTable = ({
     selectedReports,
     handleSelectReport,
     handleDownload,
-    handleRunNow,
+    handleOpen,
+    handleDuplicate,
     handleDeleteOne,
 }: SavedReportsTableProps) => {
     const selectAllState: CheckedState = isIndeterminate ? "indeterminate" : isAllSelected
@@ -77,8 +79,7 @@ export const SavedReportsTable = ({
                                 <TableHead>Criteria</TableHead>
                                 <TableHead className="text-right">Runs</TableHead>
                                 <TableHead className="text-right">Scenarios</TableHead>
-                                <TableHead className="text-right">Avg Accuracy</TableHead>
-                                <TableHead className="text-right">Avg sMAPE</TableHead>
+                                <TableHead className="text-right">Avg wMAPE</TableHead>
                                 <TableHead className="text-right">High Error</TableHead>
                                 <TableHead className="text-right">Assumption Points</TableHead>
                                 <TableHead>Best / Worst</TableHead>
@@ -89,7 +90,7 @@ export const SavedReportsTable = ({
                         <TableBody>
                             {filteredReports.length === 0 ? (
                                 <TableRow>
-                                    <TableCell colSpan={12} className="text-center py-8 text-muted-foreground">
+                                    <TableCell colSpan={11} className="text-center py-8 text-muted-foreground">
                                         {searchTerm ? `No saved reports matching "${searchTerm}"` : "No saved reports yet"}
                                     </TableCell>
                                 </TableRow>
@@ -118,8 +119,7 @@ export const SavedReportsTable = ({
                                         </TableCell>
                                         <TableCell className="text-right">{report.snapshot ? report.snapshot.runCount : "Not captured"}</TableCell>
                                         <TableCell className="text-right">{report.snapshot?.scenarioCount ?? "-"}</TableCell>
-                                        <TableCell className="text-right">{percent(report.snapshot?.averageAccuracy)}</TableCell>
-                                        <TableCell className="text-right">{percent(report.snapshot?.averageSmape)}</TableCell>
+                                        <TableCell className="text-right">{percent(report.snapshot?.averageWmape)}</TableCell>
                                         <TableCell className="text-right">{report.snapshot?.highErrorSeries ?? "-"}</TableCell>
                                         <TableCell className="text-right">{report.snapshot?.assumptionsAffected ?? "-"}</TableCell>
                                         <TableCell>
@@ -131,19 +131,24 @@ export const SavedReportsTable = ({
                                         <TableCell className="text-muted-foreground">{formatDate(report.snapshot?.generatedAt)}</TableCell>
                                         <TableCell className="text-right">
                                             <div className="flex justify-end gap-2">
-                                                <Button variant="outline" size="sm" onClick={() => handleDownload(report)} className="h-8 w-8 p-0">
+                                                <Button variant="outline" size="sm" onClick={() => handleDownload(report)} className="h-8 w-8 p-0" title={`Download ${report.name}`}>
                                                     <Download className="h-4 w-4" />
-                                                    <span className="sr-only">Download criteria {report.name}</span>
+                                                    <span className="sr-only">Download {report.name}</span>
                                                 </Button>
-                                                <Button variant="outline" size="sm" onClick={() => handleRunNow(report.id)} className="h-8 w-8 p-0">
-                                                    <Play className="h-4 w-4" />
-                                                    <span className="sr-only">Open {report.name}</span>
+                                                <Button variant="outline" size="sm" onClick={() => handleOpen(report.id)} className="h-8 w-8 p-0" title={`Open and edit ${report.name}`}>
+                                                    <Pencil className="h-4 w-4" />
+                                                    <span className="sr-only">Open and edit {report.name}</span>
+                                                </Button>
+                                                <Button variant="outline" size="sm" onClick={() => handleDuplicate(report)} className="h-8 w-8 p-0" title={`Duplicate ${report.name}`}>
+                                                    <Copy className="h-4 w-4" />
+                                                    <span className="sr-only">Duplicate {report.name}</span>
                                                 </Button>
                                                 <Button
                                                     variant="outline"
                                                     size="sm"
                                                     onClick={() => handleDeleteOne(report.id)}
                                                     className="h-8 w-8 p-0 text-red-600 hover:text-red-700"
+                                                    title={`Delete ${report.name}`}
                                                 >
                                                     <Trash2 className="h-4 w-4" />
                                                     <span className="sr-only">Delete {report.name}</span>

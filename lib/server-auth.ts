@@ -27,7 +27,7 @@ export type CookieToSet = {
 type AuthenticatedApiContext = {
     accessState: SubscriptionAccessState | null;
     cookiesToSet: CookieToSet[];
-    errorCode: "missing_tenant" | "trial_expired" | "unauthorized" | null;
+    errorCode: "missing_tenant" | "subscription_inactive" | "unauthorized" | null;
     errorResponse: NextResponse | null;
     idToken: string | null;
     tenantRecord: TenantRecord | null;
@@ -201,18 +201,17 @@ export const getAuthenticatedApiContext = async (
         plan: tenantRecord?.plan,
         tenantStatus: tenantRecord?.status,
         subscriptionStatus: "",
-        trialEndsAt: tenantRecord?.trialEndsAt,
     });
 
     if (tenantRecord && accessState.accessRestricted && !allowRestricted) {
         return {
             accessState,
             cookiesToSet,
-            errorCode: "trial_expired",
+            errorCode: "subscription_inactive",
             errorResponse: withAuthCookies(
                 NextResponse.json(
                     {
-                        error: "trial_expired",
+                        error: "subscription_inactive",
                         upgradeHref: accessState.upgradeHref,
                         upgradeRequired: true,
                     },

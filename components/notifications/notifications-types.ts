@@ -6,7 +6,7 @@ export type Notification = {
     message: string;
     timestamp: Date;
     read: boolean;
-    jobStatus?: "pending" | "in-progress" | "completed" | "failed";
+    jobStatus?: "pending" | "in-progress" | "completed" | "failed" | "cancelled";
     priority?: "low" | "medium" | "high";
     details?: string;
     detailItems?: Array<{ label: string; value: string }>;

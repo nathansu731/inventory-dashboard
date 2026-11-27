@@ -12,7 +12,7 @@ export async function GET(request: NextRequest) {
   const { cookiesToSet, tokenCtx, errorCode } = await getAuthenticatedApiContext()
   if (!tokenCtx) {
     const target =
-      errorCode === "trial_expired" ? "/account-and-subscription?reason=trial_expired" : "/data-input?amazon=unauthorized"
+      errorCode === "subscription_inactive" ? "/account-and-subscription?reason=subscription_inactive" : "/data-input?amazon=unauthorized"
     const unauthorized = NextResponse.redirect(new URL(target, request.url))
     for (const cookie of cookiesToSet) unauthorized.cookies.set(cookie.name, cookie.value, cookie.options)
     return unauthorized

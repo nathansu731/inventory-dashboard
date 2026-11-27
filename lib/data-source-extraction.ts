@@ -7,7 +7,7 @@ import {
 import { decryptSecret } from "@/lib/data-source-secrets"
 import { buildSourceDiagnostics } from "@/lib/data-source-diagnostics"
 import { saveInventorySnapshot, type InventorySnapshotRow } from "@/lib/inventory-snapshot"
-import { getPlanFileGuardrailLimits, normalizeTenantPlan, type TenantPlan } from "@/lib/upload-guardrails"
+import { getPlanFileGuardrailLimits, MAX_FORECAST_HISTORY_DAYS, normalizeTenantPlan, type TenantPlan } from "@/lib/upload-guardrails"
 
 const s3 = new S3Client({})
 const RAW_BUCKET = process.env.S3_RAW_BUCKET || ""
@@ -172,6 +172,22 @@ const persistExtractionArtifact = async ({
 const filterRowsByRange = (rows: CanonicalForecastRow[], startDate: string, endDate: string) =>
   rows.filter((row) => (!startDate || row.date >= startDate) && (!endDate || row.date <= endDate))
 
+const capCanonicalHistory = (rows: CanonicalForecastRow[]) => {
+  const latestBySeries = new Map<string, number>()
+  rows.forEach((row) => {
+    const timestamp = Date.parse(row.date)
+    if (!Number.isFinite(timestamp)) return
+    const seriesKey = `${row.sku || "SKU-1"}::${row.store || "location-1"}`
+    latestBySeries.set(seriesKey, Math.max(latestBySeries.get(seriesKey) ?? Number.NEGATIVE_INFINITY, timestamp))
+  })
+  return rows.filter((row) => {
+    const timestamp = Date.parse(row.date)
+    if (!Number.isFinite(timestamp)) return true
+    const latest = latestBySeries.get(`${row.sku || "SKU-1"}::${row.store || "location-1"}`)
+    return latest === undefined || timestamp >= latest - MAX_FORECAST_HISTORY_DAYS * 86400000
+  })
+}
+
 const buildExtractionRestrictionError = ({
   code,
   message,
@@ -200,26 +216,32 @@ const validateCanonicalRowsForPlan = (rows: CanonicalForecastRow[], plan: Tenant
     })
   }
 
-  let minDateMs: number | null = null
-  let maxDateMs: number | null = null
   const seriesCounts = new Map<string, number>()
+  const seriesDateRanges = new Map<string, { min: number; max: number }>()
+  const stores = new Set<string>()
 
   rows.forEach((row) => {
     const parsedDate = Date.parse(row.date)
     if (Number.isFinite(parsedDate)) {
-      minDateMs = minDateMs === null ? parsedDate : Math.min(minDateMs, parsedDate)
-      maxDateMs = maxDateMs === null ? parsedDate : Math.max(maxDateMs, parsedDate)
+      const seriesKey = `${row.sku || "SKU-1"}::${row.store || "location-1"}`
+      const range = seriesDateRanges.get(seriesKey) ?? { min: parsedDate, max: parsedDate }
+      range.min = Math.min(range.min, parsedDate)
+      range.max = Math.max(range.max, parsedDate)
+      seriesDateRanges.set(seriesKey, range)
     }
     const seriesKey = `${row.sku || "SKU-1"}::${row.store || "location-1"}`
+    stores.add(row.store || "location-1")
     seriesCounts.set(seriesKey, (seriesCounts.get(seriesKey) || 0) + 1)
   })
 
-  const historySpanDays =
-    minDateMs !== null && maxDateMs !== null ? Math.floor((maxDateMs - minDateMs) / 86400000) : 0
+  const historySpanDays = Array.from(seriesDateRanges.values()).reduce(
+    (longest, range) => Math.max(longest, Math.floor((range.max - range.min) / 86400000)),
+    0
+  )
   if (historySpanDays > limits.maxHistoryDays) {
     throw buildExtractionRestrictionError({
       code: "HISTORY_WINDOW_EXCEEDED",
-      message: `Connector history spans ${historySpanDays} days. Limit connector imports to the most recent ${limits.maxHistoryDays} days for the ${plan} plan.`,
+      message: `At least one imported SKU-location series spans ${historySpanDays} days. Only the most recent ${limits.maxHistoryDays} days per series can be processed.`,
       details: {
         historySpanDays,
         maxHistoryDays: limits.maxHistoryDays,
@@ -234,6 +256,17 @@ const validateCanonicalRowsForPlan = (rows: CanonicalForecastRow[], plan: Tenant
       details: {
         seriesCount: seriesCounts.size,
         maxSeries: limits.maxSeries,
+      },
+    })
+  }
+
+  if (limits.maxStores !== null && stores.size > limits.maxStores) {
+    throw buildExtractionRestrictionError({
+      code: "STORE_LIMIT_EXCEEDED",
+      message: `This ${plan} plan supports ${limits.maxStores === 1 ? "a single store" : `up to ${limits.maxStores} stores`}. This connector import contains ${stores.size}. Reduce the store scope or upgrade your plan.`,
+      details: {
+        storeCount: stores.size,
+        maxStores: limits.maxStores,
       },
     })
   }
@@ -957,12 +990,13 @@ export const runProviderExtraction = async ({
   plan?: unknown
 }) => {
   const extracted = await extractByProvider({ source, secretEntry })
-  validateCanonicalRowsForPlan(extracted.rows, normalizeTenantPlan(plan))
+  const cappedRows = capCanonicalHistory(extracted.rows)
+  validateCanonicalRowsForPlan(cappedRows, normalizeTenantPlan(plan))
   const persisted = await persistExtractionArtifact({
     tenantId,
     source,
     runId: sourceRunId,
-    rows: extracted.rows,
+    rows: cappedRows,
     inventoryRows: extracted.inventoryRows,
   })
 

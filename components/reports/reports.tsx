@@ -2,18 +2,20 @@
 
 import Link from "next/link"
 import { useCallback, useEffect, useMemo, useState } from "react"
-import { usePathname, useSearchParams } from "next/navigation"
+import { usePathname, useRouter, useSearchParams } from "next/navigation"
 import { format } from "date-fns"
 import {
     AlertTriangle,
     BarChart3,
+    CopyPlus,
     Download,
+    FilePlus2,
     GitBranch,
     RefreshCw,
+    RotateCcw,
     Save,
     Target,
     TrendingDown,
-    X,
 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -39,6 +41,10 @@ type RunItem = {
     scenarioLabel?: string | null
     editedAt?: string | null
     editedCellCount?: number | null
+    model?: string | null
+    mode?: string | null
+    frequency?: string | null
+    executionMode?: string | null
     status: string
     createdAt?: string
     updatedAt?: string
@@ -59,31 +65,41 @@ type ReportRow = {
     model: string
     mode: string
     frequency: string
-    smape: number | null
-    accuracy: number | null
+    wmape: number | null
     mae: number | null
     rmse: number | null
     validationWindows: number | null
-    highErrorSeries: number
-    worstSeriesSmape: number | null
-    assumptionsAffected: number
-    assumptionDelta: number
+    highErrorSeries: number | null
+    worstSeriesWmape: number | null
+    assumptionsAffected: number | null
+    assumptionDelta: number | null
+    assumptionRevenueDelta: number | null
     isScenario: boolean
     parentRunId: string | null
     scenarioLabel: string | null
     editedCellCount: number | null
 }
 
-const parseSummary = (summary: RunItem["summary"]) => {
-    if (!summary) return null
-    if (typeof summary === "string") {
+const parseJsonObject = (value: unknown): Record<string, unknown> | null => {
+    let current = value
+    for (let depth = 0; depth < 3; depth += 1) {
+        if (typeof current !== "string") break
         try {
-            return JSON.parse(summary) as Record<string, unknown>
+            current = JSON.parse(current) as unknown
         } catch {
             return null
         }
     }
-    return summary
+    return typeof current === "object" && current !== null && !Array.isArray(current)
+        ? current as Record<string, unknown>
+        : null
+}
+
+const parseSummary = (summary: RunItem["summary"]) => parseJsonObject(summary)
+
+const parseReportSummaryResponse = (payload: unknown) => {
+    const envelope = parseJsonObject(payload)
+    return envelope && "result" in envelope ? parseJsonObject(envelope.result) : envelope
 }
 
 const getObject = (value: unknown) => (typeof value === "object" && value ? (value as Record<string, unknown>) : null)
@@ -128,6 +144,21 @@ const formatPercent = (value: number | null, digits = 1) =>
 const formatNumber = (value: number | null, digits = 0) =>
     typeof value === "number" && Number.isFinite(value) ? value.toLocaleString(undefined, { maximumFractionDigits: digits }) : "-"
 
+const estimateScenarioPeriods = (scenario: Record<string, unknown> | null, frequency: string) => {
+    if (scenario?.type !== "price_scenario" || typeof scenario.startDate !== "string" || typeof scenario.endDate !== "string") return null
+    const start = new Date(`${scenario.startDate.slice(0, 10)}T00:00:00Z`)
+    const end = new Date(`${scenario.endDate.slice(0, 10)}T00:00:00Z`)
+    if (!Number.isFinite(start.getTime()) || !Number.isFinite(end.getTime())) return null
+    const from = start <= end ? start : end
+    const to = start <= end ? end : start
+    const days = Math.floor((to.getTime() - from.getTime()) / 86_400_000) + 1
+    if (frequency === "weekly") return Math.floor((days - 1) / 7) + 1
+    if (frequency === "monthly") return (to.getUTCFullYear() - from.getUTCFullYear()) * 12 + to.getUTCMonth() - from.getUTCMonth() + 1
+    if (frequency === "quarterly") return Math.floor(((to.getUTCFullYear() - from.getUTCFullYear()) * 12 + to.getUTCMonth() - from.getUTCMonth()) / 3) + 1
+    if (frequency === "yearly") return to.getUTCFullYear() - from.getUTCFullYear() + 1
+    return days
+}
+
 const getRunRow = (item: RunItem): ReportRow => {
     const summary = parseSummary(item.summary)
     const validation = getObject(summary?.validation)
@@ -136,17 +167,40 @@ const getRunRow = (item: RunItem): ReportRow => {
     const runConfig = getObject(summary?.runConfig)
     const futureAssumptions = getObject(summary?.futureAssumptionsDiagnostics)
     const dailyImpact = getObject(futureAssumptions?.dailyForecastImpact)
+    const scenario = getObject(summary?.scenario)
     const perSeries = Array.isArray(selectedModel?.perSeries) ? selectedModel.perSeries : []
-    const perSeriesSmapes = perSeries
-        .map((series) => toNumber(getObject(series)?.metrics && getObject(getObject(series)?.metrics)?.smape))
+    const perSeriesWmapes = perSeries
+        .map((series) => toNumber(getObject(series)?.metrics && getObject(getObject(series)?.metrics)?.wmape))
         .filter((value): value is number => typeof value === "number")
 
-    const smape = toNumber(metrics?.smape)
-    const accuracy = smape === null ? null : Math.max(0, 100 - smape)
+    const wmape = toNumber(metrics?.wmape)
     const totalSkus = toNumber(summary?.totalSkus)
     const totalSeries = toNumber(summary?.totalSeries) ?? toNumber(selectedModel?.seriesCount)
     const dateStart = typeof summary?.dateStart === "string" ? summary.dateStart : null
     const dateEnd = typeof summary?.dateEnd === "string" ? summary.dateEnd : null
+    const frequency = typeof runConfig?.detectedFrequency === "string"
+        ? runConfig.detectedFrequency
+        : typeof item.frequency === "string"
+          ? item.frequency
+          : "-"
+    const futureAssumptionPoints = toNumber(dailyImpact?.affectedItemCount)
+    const scenarioAssumptionPoints = toNumber(scenario?.affectedItemCount)
+        ?? (item.isScenario && typeof item.editedCellCount === "number" && item.editedCellCount > 0 ? item.editedCellCount : null)
+        ?? estimateScenarioPeriods(scenario, frequency)
+    const futureAssumptionDelta = toNumber(dailyImpact?.totalAbsoluteForecastDelta)
+    const scenarioAssumptionDelta = toNumber(scenario?.totalAbsoluteForecastDelta)
+        ?? (toNumber(scenario?.forecastAdjustment) !== null ? Math.abs(toNumber(scenario?.forecastAdjustment) ?? 0) : null)
+    const assumptionsAffected = futureAssumptionPoints !== null || scenarioAssumptionPoints !== null
+        ? (futureAssumptionPoints ?? 0) + (scenarioAssumptionPoints ?? 0)
+        : null
+    const assumptionDelta = futureAssumptionDelta !== null || scenarioAssumptionDelta !== null
+        ? (futureAssumptionDelta ?? 0) + (scenarioAssumptionDelta ?? 0)
+        : null
+    const reportedRevenueDelta = toNumber(scenario?.totalAbsoluteRevenueDelta)
+    const baselineRevenue = toNumber(scenario?.baselineRevenue)
+    const scenarioRevenue = toNumber(scenario?.scenarioRevenue)
+    const assumptionRevenueDelta = reportedRevenueDelta
+        ?? (baselineRevenue !== null && scenarioRevenue !== null ? Math.abs(scenarioRevenue - baselineRevenue) : null)
 
     return {
         runId: item.runId,
@@ -163,23 +217,27 @@ const getRunRow = (item: RunItem): ReportRow => {
                 ? selectedModel.model
                 : typeof runConfig?.executedModel === "string"
                   ? runConfig.executedModel
-                  : "-",
+                  : typeof item.model === "string"
+                    ? item.model
+                    : "-",
         mode:
             typeof selectedModel?.mode === "string"
                 ? selectedModel.mode
                 : typeof runConfig?.executedMode === "string"
                   ? runConfig.executedMode
-                  : "-",
-        frequency: typeof runConfig?.detectedFrequency === "string" ? runConfig.detectedFrequency : "-",
-        smape,
-        accuracy,
+                  : typeof item.mode === "string"
+                    ? item.mode
+                    : "-",
+        frequency,
+        wmape,
         mae: toNumber(metrics?.mae),
         rmse: toNumber(metrics?.rmse),
         validationWindows: toNumber(selectedModel?.windows),
-        highErrorSeries: perSeriesSmapes.filter((value) => value >= 30).length,
-        worstSeriesSmape: perSeriesSmapes.length > 0 ? Math.max(...perSeriesSmapes) : null,
-        assumptionsAffected: toNumber(dailyImpact?.affectedItemCount) ?? 0,
-        assumptionDelta: toNumber(dailyImpact?.totalAbsoluteForecastDelta) ?? 0,
+        highErrorSeries: perSeriesWmapes.length > 0 ? perSeriesWmapes.filter((value) => value >= 30).length : null,
+        worstSeriesWmape: perSeriesWmapes.length > 0 ? Math.max(...perSeriesWmapes) : null,
+        assumptionsAffected,
+        assumptionDelta,
+        assumptionRevenueDelta,
         isScenario: Boolean(item.isScenario),
         parentRunId: item.parentRunId || null,
         scenarioLabel: item.scenarioLabel || null,
@@ -189,17 +247,20 @@ const getRunRow = (item: RunItem): ReportRow => {
 
 export const ReportsPage = () => {
     const pathname = usePathname()
+    const router = useRouter()
     const searchParams = useSearchParams()
     const { setCopilotContext } = useForecastCopilot()
 
     const [rows, setRows] = useState<ReportRow[]>([])
     const [isLoading, setIsLoading] = useState(false)
     const [error, setError] = useState<string | null>(null)
+    const [historyDays, setHistoryDays] = useState<number | null | undefined>(undefined)
     const [isSaving, setIsSaving] = useState(false)
 
     const [criteria, setCriteria] = useState<SavedReportCriteria>(defaultSavedReportCriteria())
     const [reportName, setReportName] = useState("")
     const [activeReportId, setActiveReportId] = useState<string | null>(null)
+    const [loadedReportName, setLoadedReportName] = useState("")
     const [saveMessage, setSaveMessage] = useState<string | null>(null)
 
     const fetchRuns = useCallback(async () => {
@@ -209,27 +270,33 @@ export const ReportsPage = () => {
             const res = await fetch("/api/list-forecast-runs?limit=100", { cache: "no-store" })
             if (!res.ok) throw new Error(`API error (${res.status})`)
             const payload = await res.json()
+            setHistoryDays(typeof payload?.historyDays === "number" ? payload.historyDays : null)
             const items = (payload?.items ?? []) as RunItem[]
-            const runIdsToHydrate = new Set(
-                items
-                    .filter((item) => item.status === "DONE" && !parseSummary(item.summary))
-                    .slice(0, 20)
-                    .map((item) => item.runId)
-            )
-            const hydratedItems = await Promise.all(
-                items.map(async (item) => {
-                    if (!runIdsToHydrate.has(item.runId)) return item
+            // DynamoDB can contain an interim dispatch summary, and AWSJSON
+            // responses wrap the immutable report artifact in { status, result }.
+            // Always hydrate completed runs so report metrics come from the
+            // final run-scoped S3 artifact rather than stale lifecycle data.
+            const runIdsToHydrate = new Set(items.filter((item) => item.status === "DONE").map((item) => item.runId))
+            const hydratedItems = [...items]
+            let nextItemIndex = 0
+            const hydrateWorker = async () => {
+                while (nextItemIndex < items.length) {
+                    const itemIndex = nextItemIndex
+                    nextItemIndex += 1
+                    const item = items[itemIndex]
+                    if (!runIdsToHydrate.has(item.runId)) continue
                     try {
                         const summaryRes = await fetch(`/api/get-report-summary?runId=${encodeURIComponent(item.runId)}`, { cache: "no-store" })
-                        if (!summaryRes.ok) return item
+                        if (!summaryRes.ok) continue
                         const summaryPayload = await summaryRes.json()
-                        const summary = parseSummary(summaryPayload)
-                        return summary ? { ...item, summary } : item
+                        const summary = parseReportSummaryResponse(summaryPayload)
+                        if (summary) hydratedItems[itemIndex] = { ...item, summary }
                     } catch {
-                        return item
+                        // Retain the run-list summary when a legacy artifact is unavailable.
                     }
-                })
-            )
+                }
+            }
+            await Promise.all(Array.from({ length: Math.min(6, Math.max(1, items.length)) }, () => hydrateWorker()))
             setRows(hydratedItems.map(getRunRow))
         } catch (e) {
             setRows([])
@@ -259,6 +326,7 @@ export const ReportsPage = () => {
                 }
                 setCriteria(saved.criteria)
                 setReportName(saved.name)
+                setLoadedReportName(saved.name)
                 setActiveReportId(saved.id)
                 setSaveMessage(`Loaded saved report: ${saved.name}`)
             } catch (e) {
@@ -300,26 +368,40 @@ export const ReportsPage = () => {
         const doneCount = filteredRows.filter((row) => row.status === "DONE").length
         const failedCount = filteredRows.filter((row) => row.status === "FAILED").length
         const scenarioCount = filteredRows.filter((row) => row.isScenario).length
-        const smapeValues = filteredRows.map((row) => row.smape).filter((value): value is number => typeof value === "number")
-        const accuracyValues = filteredRows.map((row) => row.accuracy).filter((value): value is number => typeof value === "number")
+        // Scenario runs apply planning overrides without retraining, so their
+        // validation metrics are inherited from the parent. Exclude those
+        // duplicates from portfolio-level quality statistics.
+        const validatedBaseRows = filteredRows.filter((row) => !row.isScenario && typeof row.wmape === "number")
+        const wmapeValues = validatedBaseRows.map((row) => row.wmape as number)
         const totalSeries = filteredRows.reduce((sum, row) => sum + (row.totalSeries ?? 0), 0)
-        const highErrorSeries = filteredRows.reduce((sum, row) => sum + row.highErrorSeries, 0)
-        const assumptionsAffected = filteredRows.reduce((sum, row) => sum + row.assumptionsAffected, 0)
-        const assumptionDelta = filteredRows.reduce((sum, row) => sum + row.assumptionDelta, 0)
-        const bestRun = filteredRows
-            .filter((row) => typeof row.accuracy === "number")
-            .sort((a, b) => (b.accuracy ?? 0) - (a.accuracy ?? 0))[0]
-        const worstRun = filteredRows
-            .filter((row) => typeof row.smape === "number")
-            .sort((a, b) => (b.smape ?? 0) - (a.smape ?? 0))[0]
+        const highErrorRows = filteredRows.filter((row) => !row.isScenario && row.highErrorSeries !== null)
+        const assumptionRows = filteredRows.filter((row) => row.assumptionsAffected !== null)
+        const assumptionDeltaRows = filteredRows.filter((row) => row.assumptionDelta !== null)
+        const assumptionRevenueRows = filteredRows.filter((row) => row.assumptionRevenueDelta !== null)
+        const highErrorSeries = highErrorRows.length > 0
+            ? highErrorRows.reduce((sum, row) => sum + (row.highErrorSeries ?? 0), 0)
+            : null
+        const assumptionsAffected = assumptionRows.length > 0
+            ? assumptionRows.reduce((sum, row) => sum + (row.assumptionsAffected ?? 0), 0)
+            : null
+        const assumptionDelta = assumptionDeltaRows.length > 0
+            ? assumptionDeltaRows.reduce((sum, row) => sum + (row.assumptionDelta ?? 0), 0)
+            : null
+        const assumptionRevenueDelta = assumptionRevenueRows.length > 0
+            ? assumptionRevenueRows.reduce((sum, row) => sum + (row.assumptionRevenueDelta ?? 0), 0)
+            : null
+        const bestRun = [...validatedBaseRows]
+            .sort((a, b) => (a.wmape ?? Number.POSITIVE_INFINITY) - (b.wmape ?? Number.POSITIVE_INFINITY))[0]
+        const worstRun = [...validatedBaseRows]
+            .sort((a, b) => (b.wmape ?? 0) - (a.wmape ?? 0))[0]
         return {
             runCount: filteredRows.length,
             doneCount,
             failedCount,
             scenarioCount,
             successRate: filteredRows.length > 0 ? (doneCount / filteredRows.length) * 100 : null,
-            averageSmape: smapeValues.length > 0 ? smapeValues.reduce((sum, value) => sum + value, 0) / smapeValues.length : null,
-            averageAccuracy: accuracyValues.length > 0 ? accuracyValues.reduce((sum, value) => sum + value, 0) / accuracyValues.length : null,
+            qualityRunCount: wmapeValues.length,
+            averageWmape: wmapeValues.length > 0 ? wmapeValues.reduce((sum, value) => sum + value, 0) / wmapeValues.length : null,
             averageTotalSkus:
                 filteredRows.length > 0
                     ? filteredRows.reduce((sum, row) => sum + (row.totalSkus ?? 0), 0) / filteredRows.length
@@ -328,20 +410,21 @@ export const ReportsPage = () => {
             highErrorSeries,
             assumptionsAffected,
             assumptionDelta,
+            assumptionRevenueDelta,
             bestRun,
             worstRun,
         }
     }, [filteredRows])
 
     const modelBreakdown = useMemo(() => {
-        const map = new Map<string, { model: string; runs: number; smapeTotal: number; smapeCount: number; scenarios: number }>()
-        filteredRows.forEach((row) => {
+        const map = new Map<string, { model: string; runs: number; wmapeTotal: number; wmapeCount: number; scenarios: number }>()
+        filteredRows.filter((row) => row.model !== "-").forEach((row) => {
             const key = row.model || "-"
-            const current = map.get(key) ?? { model: key, runs: 0, smapeTotal: 0, smapeCount: 0, scenarios: 0 }
+            const current = map.get(key) ?? { model: key, runs: 0, wmapeTotal: 0, wmapeCount: 0, scenarios: 0 }
             current.runs += 1
-            if (typeof row.smape === "number") {
-                current.smapeTotal += row.smape
-                current.smapeCount += 1
+            if (!row.isScenario && typeof row.wmape === "number") {
+                current.wmapeTotal += row.wmape
+                current.wmapeCount += 1
             }
             if (row.isScenario) current.scenarios += 1
             map.set(key, current)
@@ -379,13 +462,13 @@ export const ReportsPage = () => {
             "Model",
             "Mode",
             "Frequency",
-            "Accuracy",
-            "SMAPE",
+            "WMAPE",
             "MAE",
             "RMSE",
             "High Error Series",
             "Assumption Points",
             "Assumption Delta",
+            "Assumption Revenue Delta",
         ]
         const csvRows = filteredRows.map((r) => [
             r.runId,
@@ -402,13 +485,13 @@ export const ReportsPage = () => {
             r.model,
             r.mode,
             r.frequency,
-            r.accuracy ?? "",
-            r.smape ?? "",
+            r.wmape ?? "",
             r.mae ?? "",
             r.rmse ?? "",
-            r.highErrorSeries,
-            r.assumptionsAffected,
-            r.assumptionDelta,
+            r.highErrorSeries ?? "",
+            r.assumptionsAffected ?? "",
+            r.assumptionDelta ?? "",
+            r.assumptionRevenueDelta ?? "",
         ])
         const csv = [headers.join(","), ...csvRows.map((r) => r.map((value) => `"${String(value).replace(/"/g, '""')}"`).join(","))].join("\n")
 
@@ -423,8 +506,11 @@ export const ReportsPage = () => {
         URL.revokeObjectURL(url)
     }
 
-    const handleSaveReport = async () => {
-        const trimmedName = reportName.trim()
+    const handleSaveReport = async (saveAsNew = false) => {
+        const enteredName = reportName.trim()
+        const trimmedName = saveAsNew && activeReportId && enteredName === loadedReportName.trim()
+            ? `${enteredName} (copy)`
+            : enteredName
         if (!trimmedName) return
 
         setIsSaving(true)
@@ -439,13 +525,12 @@ export const ReportsPage = () => {
                 doneCount: stats.doneCount,
                 failedCount: stats.failedCount,
                 scenarioCount: stats.scenarioCount,
-                averageSmape: stats.averageSmape === null ? null : round(stats.averageSmape, 4),
-                averageAccuracy: stats.averageAccuracy === null ? null : round(stats.averageAccuracy, 2),
+                averageWmape: stats.averageWmape === null ? null : round(stats.averageWmape, 4),
                 averageTotalSkus: stats.averageTotalSkus === null ? null : round(stats.averageTotalSkus, 2),
                 totalSeries: stats.totalSeries,
-                highErrorSeries: stats.highErrorSeries,
-                assumptionsAffected: stats.assumptionsAffected,
-                assumptionDelta: round(stats.assumptionDelta, 2),
+                highErrorSeries: stats.highErrorSeries ?? 0,
+                assumptionsAffected: stats.assumptionsAffected ?? 0,
+                assumptionDelta: stats.assumptionDelta === null ? 0 : round(stats.assumptionDelta, 2),
                 bestRunId: stats.bestRun?.runId ?? null,
                 worstRunId: stats.worstRun?.runId ?? null,
                 periodStart: createdAtValues[0] ?? null,
@@ -454,13 +539,16 @@ export const ReportsPage = () => {
             }
 
             const saved = await upsertSavedReport({
-                id: activeReportId ?? undefined,
+                id: saveAsNew ? undefined : activeReportId ?? undefined,
                 name: trimmedName,
                 criteria,
                 snapshot,
             })
             setActiveReportId(saved.id)
-            setSaveMessage(`Saved at ${safeDate(saved.updatedAt)}`)
+            setLoadedReportName(saved.name)
+            setReportName(saved.name)
+            setSaveMessage(`${saveAsNew || !activeReportId ? "Created" : "Updated"} ${saved.name} at ${safeDate(saved.updatedAt)}`)
+            router.replace(`/reports?reportId=${encodeURIComponent(saved.id)}`, { scroll: false })
         } catch (e) {
             setSaveMessage(`Save failed (${e instanceof Error ? e.message : "unknown_error"}).`)
         } finally {
@@ -468,11 +556,18 @@ export const ReportsPage = () => {
         }
     }
 
-    const resetCriteria = () => {
+    const resetFilters = () => {
+        setCriteria(defaultSavedReportCriteria())
+        setSaveMessage(null)
+    }
+
+    const startNewReport = () => {
         setCriteria(defaultSavedReportCriteria())
         setActiveReportId(null)
+        setLoadedReportName("")
         setReportName("")
         setSaveMessage(null)
+        router.replace("/reports", { scroll: false })
     }
 
     return (
@@ -488,13 +583,22 @@ export const ReportsPage = () => {
                     </Button>
                 </div>
 
+                {historyDays !== undefined && (
+                    <div className="rounded-lg border bg-muted/30 px-4 py-3 text-sm text-muted-foreground">
+                        {historyDays === 0
+                            ? "Your Free plan includes the latest forecast run in reports. Upgrade to unlock run history."
+                            : historyDays === null
+                                ? "Your plan includes unlimited run history."
+                                : `Your plan includes ${historyDays === 62 ? "2 months" : historyDays === 730 ? "2 years" : historyDays === 1825 ? "5 years" : `${historyDays} days`} of run history.`}
+                    </div>
+                )}
+
                 <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-6">
                     <Card className="gap-2 py-2"><CardHeader><CardDescription>Runs</CardDescription><CardTitle>{stats.runCount}</CardTitle></CardHeader><CardContent className="text-xs text-muted-foreground">{formatPercent(stats.successRate)} success rate</CardContent></Card>
-                    <Card className="gap-2 py-2"><CardHeader><CardDescription>Accuracy Index</CardDescription><CardTitle>{formatPercent(stats.averageAccuracy)}</CardTitle></CardHeader><CardContent className="text-xs text-muted-foreground">Average across matched runs</CardContent></Card>
-                    <Card className="gap-2 py-2"><CardHeader><CardDescription>sMAPE</CardDescription><CardTitle>{formatPercent(stats.averageSmape)}</CardTitle></CardHeader><CardContent className="text-xs text-muted-foreground">Lower is better</CardContent></Card>
+                    <Card className="gap-2 py-2"><CardHeader><CardDescription>Average wMAPE</CardDescription><CardTitle>{formatPercent(stats.averageWmape)}</CardTitle></CardHeader><CardContent className="text-xs text-muted-foreground">{stats.qualityRunCount > 0 ? `Across ${stats.qualityRunCount} validated base runs; lower is better` : "No persisted validation metrics in this report scope"}</CardContent></Card>
                     <Card className="gap-2 py-2"><CardHeader><CardDescription>Scenarios</CardDescription><CardTitle>{stats.scenarioCount}</CardTitle></CardHeader><CardContent className="text-xs text-muted-foreground">Edited child runs</CardContent></Card>
-                    <Card className="gap-2 py-2"><CardHeader><CardDescription>High Error Series</CardDescription><CardTitle>{stats.highErrorSeries}</CardTitle></CardHeader><CardContent className="text-xs text-muted-foreground">Per-series sMAPE at or above 30%</CardContent></Card>
-                    <Card className="gap-2 py-2"><CardHeader><CardDescription>Assumption Impact</CardDescription><CardTitle>{stats.assumptionsAffected}</CardTitle></CardHeader><CardContent className="text-xs text-muted-foreground">{formatNumber(stats.assumptionDelta)} units changed</CardContent></Card>
+                    <Card className="gap-2 py-2"><CardHeader><CardDescription>High Error Series</CardDescription><CardTitle>{stats.highErrorSeries ?? "-"}</CardTitle></CardHeader><CardContent className="text-xs text-muted-foreground">Per-series wMAPE at or above 30% across base runs</CardContent></Card>
+                    <Card className="gap-2 py-2"><CardHeader><CardDescription>Assumption Impact</CardDescription><CardTitle>{stats.assumptionsAffected ?? "-"}</CardTitle></CardHeader><CardContent className="text-xs text-muted-foreground">{formatNumber(stats.assumptionDelta)} units · {stats.assumptionRevenueDelta === null ? "-" : `$${formatNumber(stats.assumptionRevenueDelta, 2)}`} revenue changed</CardContent></Card>
                 </div>
 
                 <div className="rounded-lg border p-4 space-y-3">
@@ -529,13 +633,23 @@ export const ReportsPage = () => {
                     <div className="flex items-center justify-between gap-2 flex-wrap">
                         <div className="flex items-center gap-2 w-full md:w-auto">
                             <Input className="w-full md:w-[280px]" placeholder="Report name" value={reportName} onChange={(e) => setReportName(e.target.value)} />
-                            <Button onClick={handleSaveReport} disabled={!reportName.trim() || isSaving}>
+                            <Button onClick={() => void handleSaveReport(false)} disabled={!reportName.trim() || isSaving}>
                                 <Save className="h-4 w-4 mr-2" />
-                                {activeReportId ? "Update Saved Report" : "Save Report"}
+                                {activeReportId ? "Update Report" : "Save New Report"}
                             </Button>
-                            <Button variant="ghost" onClick={resetCriteria}>
-                                <X className="h-4 w-4 mr-2" />
-                                Reset
+                            {activeReportId ? (
+                                <Button variant="outline" onClick={() => void handleSaveReport(true)} disabled={!reportName.trim() || isSaving}>
+                                    <CopyPlus className="h-4 w-4 mr-2" />
+                                    Save as New
+                                </Button>
+                            ) : null}
+                            <Button variant="ghost" onClick={resetFilters}>
+                                <RotateCcw className="h-4 w-4 mr-2" />
+                                Reset Filters
+                            </Button>
+                            <Button variant="ghost" onClick={startNewReport} disabled={!activeReportId && !reportName && criteria.searchText === "" && criteria.status === "all" && criteria.model === "all" && !criteria.dateFrom && !criteria.dateTo}>
+                                <FilePlus2 className="h-4 w-4 mr-2" />
+                                New Report
                             </Button>
                         </div>
                         <div className="flex items-center gap-2">
@@ -547,6 +661,7 @@ export const ReportsPage = () => {
                             </Button>
                         </div>
                     </div>
+                    {activeReportId ? <Badge variant="outline">Editing {loadedReportName || reportName}</Badge> : null}
                     {saveMessage ? <p className="text-sm text-muted-foreground">{saveMessage}</p> : null}
                 </div>
 
@@ -571,7 +686,7 @@ export const ReportsPage = () => {
                                                 <Badge variant="secondary">{item.runs} runs</Badge>
                                             </div>
                                             <div className="mt-2 text-sm text-muted-foreground">
-                                                Avg sMAPE {item.smapeCount > 0 ? formatPercent(item.smapeTotal / item.smapeCount) : "-"} · {item.scenarios} scenarios
+                                                Avg wMAPE {item.wmapeCount > 0 ? formatPercent(item.wmapeTotal / item.wmapeCount) : "-"} · {item.scenarios} scenarios
                                             </div>
                                         </div>
                                     ))}
@@ -590,11 +705,11 @@ export const ReportsPage = () => {
                         <CardContent className="space-y-3 text-sm">
                             <div className="flex items-start gap-2">
                                 <TrendingDown className="mt-0.5 h-4 w-4 text-muted-foreground" />
-                                <div>Best accuracy run: <span className="font-medium">{stats.bestRun?.runId ?? "-"}</span> {stats.bestRun?.accuracy ? `(${stats.bestRun.accuracy.toFixed(1)}%)` : ""}</div>
+                                <div>Best wMAPE run: <span className="font-medium">{stats.bestRun?.runId ?? "-"}</span> {stats.bestRun?.wmape !== null && stats.bestRun?.wmape !== undefined ? `(${stats.bestRun.wmape.toFixed(1)}% wMAPE)` : ""}</div>
                             </div>
                             <div className="flex items-start gap-2">
                                 <AlertTriangle className="mt-0.5 h-4 w-4 text-muted-foreground" />
-                                <div>Worst error run: <span className="font-medium">{stats.worstRun?.runId ?? "-"}</span> {stats.worstRun?.smape ? `(${stats.worstRun.smape.toFixed(1)}% sMAPE)` : ""}</div>
+                                <div>Worst error run: <span className="font-medium">{stats.worstRun?.runId ?? "-"}</span> {stats.worstRun?.wmape !== null && stats.worstRun?.wmape !== undefined ? `(${stats.worstRun.wmape.toFixed(1)}% wMAPE)` : ""}</div>
                             </div>
                             <div className="flex items-start gap-2">
                                 <GitBranch className="mt-0.5 h-4 w-4 text-muted-foreground" />
@@ -625,8 +740,7 @@ export const ReportsPage = () => {
                                     <TableHead>Model</TableHead>
                                     <TableHead>Mode</TableHead>
                                     <TableHead>Freq</TableHead>
-                                    <TableHead className="text-right">Accuracy</TableHead>
-                                    <TableHead className="text-right">sMAPE</TableHead>
+                                    <TableHead className="text-right">wMAPE</TableHead>
                                     <TableHead className="text-right">MAE</TableHead>
                                     <TableHead className="text-right">RMSE</TableHead>
                                     <TableHead className="text-right">Series</TableHead>
@@ -653,6 +767,7 @@ export const ReportsPage = () => {
                                                 <div>
                                                     <Badge variant="secondary">Scenario</Badge>
                                                     <div className="mt-1 text-xs text-muted-foreground">Parent {row.parentRunId ?? "-"}</div>
+                                                    <div className="text-xs text-muted-foreground">Validation inherited</div>
                                                 </div>
                                             ) : (
                                                 <span className="text-muted-foreground">Base run</span>
@@ -661,13 +776,12 @@ export const ReportsPage = () => {
                                         <TableCell>{row.model.toUpperCase()}</TableCell>
                                         <TableCell>{row.mode.toUpperCase()}</TableCell>
                                         <TableCell>{row.frequency}</TableCell>
-                                        <TableCell className="text-right">{formatPercent(row.accuracy)}</TableCell>
-                                        <TableCell className="text-right">{formatPercent(row.smape)}</TableCell>
+                                        <TableCell className="text-right">{formatPercent(row.wmape)}</TableCell>
                                         <TableCell className="text-right">{formatNumber(row.mae, 1)}</TableCell>
                                         <TableCell className="text-right">{formatNumber(row.rmse, 1)}</TableCell>
                                         <TableCell className="text-right">{row.totalSeries ?? "-"}</TableCell>
-                                        <TableCell className="text-right">{row.highErrorSeries}</TableCell>
-                                        <TableCell className="text-right">{row.assumptionsAffected}</TableCell>
+                                        <TableCell className="text-right">{row.highErrorSeries ?? "-"}</TableCell>
+                                        <TableCell className="text-right">{row.assumptionsAffected ?? "-"}</TableCell>
                                         <TableCell>
                                             <div className="flex gap-2">
                                                 <Button variant="outline" size="sm" asChild>

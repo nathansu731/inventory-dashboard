@@ -78,7 +78,6 @@ export async function POST(req: NextRequest) {
             try {
                 const ddb = new DynamoDBClient({ region });
                 const createdAt = new Date().toISOString();
-                const trialEndsAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
                 await ddb.send(
                     new PutItemCommand({
                         TableName: tenantsTable,
@@ -87,10 +86,9 @@ export async function POST(req: NextRequest) {
                             name: `${normalizedFirstName} ${normalizedLastName}`.trim(),
                             primaryUserEmail: normalizedEmail,
                             isOnboardingUser: true,
-                            status: "trialing",
-                            plan: "launch",
-                            trialStartedAt: createdAt,
-                            trialEndsAt,
+                            status: "active",
+                            plan: "free",
+                            isOnFreePlan: true,
                             createdAt,
                             users: result.UserSub
                                 ? {

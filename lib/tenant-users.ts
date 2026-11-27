@@ -1,10 +1,11 @@
 import { DynamoDBClient, GetItemCommand, PutItemCommand } from "@aws-sdk/client-dynamodb"
 import { marshall, unmarshall } from "@aws-sdk/util-dynamodb"
 import { decodeJwtPayload, getTenantIdFromToken } from "@/lib/auth"
+import { getPlanEntitlements, normalizePlanKey, type PlanKey } from "@/lib/plan-entitlements"
 
 export type TenantUserRole = "admin" | "manager"
 export type TenantInviteState = "sent" | "accepted"
-export type TenantPlan = "launch" | "professional" | "enterprise"
+export type TenantPlan = PlanKey
 
 export type TenantUserRecord = {
   userId: string
@@ -121,15 +122,10 @@ export const roleForUser = (users: Record<string, TenantUserRecord>, sub: string
   return normalizeRole(user.role)
 }
 
-export const normalizeTenantPlan = (value: unknown): TenantPlan => {
-  const plan = typeof value === "string" ? value.trim().toLowerCase() : ""
-  if (plan === "enterprise") return "enterprise"
-  if (plan === "professional" || plan === "core" || plan === "pro") return "professional"
-  return "launch"
-}
+export const normalizeTenantPlan = normalizePlanKey
 
 export const seatLimitForPlan = (plan: TenantPlan): number =>
-  plan === "launch" ? 1 : plan === "professional" ? 5 : Number.MAX_SAFE_INTEGER
+  getPlanEntitlements(plan).seatLimit ?? Number.MAX_SAFE_INTEGER
 
 export const getTenantsTableName = () => process.env.TENANTS_TABLE || ""
 

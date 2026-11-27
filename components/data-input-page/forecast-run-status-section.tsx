@@ -26,12 +26,14 @@ export const ForecastRunStatusSection = ({ runStatus }: ForecastRunStatusSection
   const wasSubmitted = Boolean(runStatus.runId || hasStatus)
   const statusLabel = hasStatus ? formatRunStatusLabel(runStatus.status) : ""
   const normalizedStatus = String(runStatus.status || "").toUpperCase()
-  const isActiveRun = normalizedStatus === "RUNNING" || normalizedStatus === "QUEUED"
+  const isActiveRun = normalizedStatus === "RUNNING" || normalizedStatus === "QUEUED" || normalizedStatus === "DISPATCHING"
   const statusTone =
     statusLabel === "Completed"
       ? "bg-green-100 text-green-800"
       : statusLabel === "Failed"
         ? "bg-red-100 text-red-800"
+        : statusLabel === "Cancelled"
+          ? "bg-slate-200 text-slate-700"
         : statusLabel === "Running"
           ? "bg-blue-100 text-blue-800"
           : statusLabel

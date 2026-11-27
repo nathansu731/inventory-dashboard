@@ -42,8 +42,11 @@ const buildHostedLogoutUrl = (req: NextRequest) => {
 const logout = async (req: NextRequest) => {
     const hostedLogoutUrl = buildHostedLogoutUrl(req);
     const response = hostedLogoutUrl
-        ? NextResponse.redirect(hostedLogoutUrl)
-        : NextResponse.redirect(new URL("/login", req.url));
+        // A 303 changes this POST into the GET Cognito's Hosted UI logout
+        // endpoint expects. NextResponse.redirect defaults to 307, which
+        // preserves POST and leaves the browser on Cognito's /logout URL.
+        ? NextResponse.redirect(hostedLogoutUrl, { status: 303 })
+        : NextResponse.redirect(new URL("/login", req.url), { status: 303 });
 
     clearAuthCookies(response);
     return response;

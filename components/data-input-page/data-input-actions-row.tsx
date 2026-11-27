@@ -6,6 +6,7 @@ type DataInputActionsRowProps = {
   canRunImportNow: boolean
   isProcessing: boolean
   hasUploadedFile: boolean
+  forecastQuotaExceeded?: boolean
   startForecastButtonId?: string
   onRunDueImports: () => void
   onRunImportNow: () => void
@@ -18,6 +19,7 @@ export const DataInputActionsRow = ({
   canRunImportNow,
   isProcessing,
   hasUploadedFile,
+  forecastQuotaExceeded = false,
   startForecastButtonId,
   onRunDueImports,
   onRunImportNow,
@@ -31,7 +33,7 @@ export const DataInputActionsRow = ({
       <Button variant="outline" disabled={!canRunImportNow || isImportRunning} onClick={onRunImportNow}>
         {isImportRunning ? "Importing..." : "Run Import Now"}
       </Button>
-      <Button id={startForecastButtonId} disabled={!hasUploadedFile || isProcessing} className="min-w-32" onClick={onStartForecasting}>
+      <Button id={startForecastButtonId} disabled={!hasUploadedFile || isProcessing || forecastQuotaExceeded} className="min-w-32" onClick={onStartForecasting}>
         {isProcessing ? "Processing..." : "Start Forecasting"}
       </Button>
     </div>

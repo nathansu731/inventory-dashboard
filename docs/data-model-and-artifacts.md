@@ -206,6 +206,8 @@ Typical row:
   "sku": "SKU-1",
   "store": "1",
   "date": "2015-08-01",
+  "baseline_forecast": 5185.67,
+  "forecast_adjustment": 55.12,
   "forecast": 5240.79,
   "lower80": 2594.03,
   "upper80": 7887.54,
@@ -213,6 +215,8 @@ Typical row:
   "upper95": 9288.57
 }
 ```
+
+For a scenario run, `forecast` is the planned quantity after the override. `baseline_forecast` preserves the parent quantity for comparison.
 
 ### `monthly_forecasts.json`
 
@@ -302,11 +306,24 @@ Contains:
 - forecast adjustments
 - intervals
 - original values
+- scenario baseline and adjusted revenue where valid price history exists
 
 Used by:
 - forecast navigator
 - forecast editor
 - selected-series Copilot explanations
+
+### `forecast_vintages.json`
+
+Purpose:
+- preserve the forecast made at each run's per-series data cutoff
+- retain baseline and planner-adjusted quantity, revenue, and unit-price measures
+- carry normalized daily actual demand and revenue for later target-period alignment
+
+Used by:
+- Forecast Editor vintage Lag analysis
+- matured-period wMAPE, accuracy, bias, and MAE calculations
+- lazy reconstruction of comparable legacy run history
 
 ## 9. Frontend Data Access Pattern
 
@@ -320,6 +337,7 @@ Examples:
 - `/api/get-replenishment-signals`
 - `/api/get-skus-metadata`
 - `/api/list-forecast-runs`
+- `/api/forecast/vintage-analysis`
 
 This keeps:
 - auth centralized
@@ -328,7 +346,25 @@ This keeps:
 
 ## 10. Merged View Fallbacks
 
-The app includes helpers that can synthesize merged views from `sku_forecast_values.json` when dedicated artifact shapes are missing or need fallback assembly.
+Unscoped operational APIs use a canonical tenant portfolio. It is rebuilt from completed, non-scenario run artifacts in run-creation order, independent of whether each run used local or global execution.
+
+Portfolio rules:
+- the key is `sku::store`
+- a newer run replaces forecast/model fields for keys it contains
+- observed demand and valid actual revenue history are accumulated for those keys
+- keys omitted from a normal `merge` upload remain active
+- a `replace` upload retires all keys omitted from that upload
+- scenario runs never mutate the operational portfolio
+- each item records its source run and execution mode
+- immutable projections are cached under `tenant-artifacts/<tenantId>/projection/versions/<sourceFingerprint>.json`
+- the projection schema version is part of the fingerprint, so artifact-contract changes rebuild cached portfolios without deleting historical versions
+- legacy active runs that predate per-SKU revenue maps are enriched from their tenant-scoped retained source snapshots using the original field mapping
+
+The stable projection path is diagnostic only. API reads derive the expected fingerprint from completed baseline runs, preventing an out-of-order local/global completion from becoming the authoritative last writer.
+
+Run-scoped API calls with `runId` continue to read only `tenant-artifacts/<tenantId>/runs/<runId>/`; historical and scenario dropdown views are therefore unaffected by portfolio merging.
+
+The app also includes helpers that synthesize portfolio views from `sku_forecast_values.json` when needed.
 
 Defined in:
 - `lib/merged-forecast-views.ts`
@@ -338,6 +374,8 @@ These helpers can derive:
 - merged monthly forecasts
 - merged report summary
 - merged monthly totals
+
+`Total Revenue` means actual revenue over each active series' latest 30 observed days. Revenue coverage is reported as `complete`, `partial`, or `unavailable`. A numeric portfolio total and monthly revenue series are published only with complete coverage; a partial sum is retained only as diagnostic metadata and is never presented as the total. Demand quantity is never presented as revenue.
 
 Purpose:
 - make downstream UI more resilient
@@ -364,6 +402,14 @@ Saved reports are stored separately from runs.
 Purpose:
 - preserve a chosen report definition and snapshot criteria
 - allow replay or review of multi-run reporting selections
+
+Lifecycle semantics:
+- **Update Report** preserves the saved report ID and may rename the report.
+- **Save as New** and **Duplicate** create a new saved report ID.
+- **Reset Filters** changes only the working report criteria.
+- **New Report** clears the active saved-report identity and starts a new definition.
+- JSON, CSV, and PDF downloads are generated from the stored definition and captured snapshot.
+- Saved-report visibility follows the same plan history window as report runs: Free 2 months, Launch 2 years, Professional 5 years, and Enterprise unlimited.
 
 Frontend area:
 - `components/saved-reports/*`

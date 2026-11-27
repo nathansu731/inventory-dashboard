@@ -10,7 +10,6 @@ import {
     type TenantRecord,
 } from "@/lib/tenant-users";
 import { getServerCognitoConfig } from "@/lib/server-runtime-config";
-import { getSubscriptionAccessState } from "@/lib/subscription-state";
 
 export async function GET(req: NextRequest) {
     const { searchParams } = new URL(req.url);
@@ -60,36 +59,30 @@ export async function GET(req: NextRequest) {
         if (tokenCtx && tableName && region) {
             const ddb = new DynamoDBClient({ region });
             const now = new Date().toISOString();
-            const trialEndsAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
             const tenantRecord =
                 (await getTenantRecord(ddb, tableName, tokenCtx.tenantId)) ||
                 ({
                     tenantId: tokenCtx.tenantId,
                     name: `${tokenCtx.firstName} ${tokenCtx.lastName}`.trim(),
                     primaryUserEmail: tokenCtx.email,
-                    status: "trialing",
-                    plan: "launch",
-                    trialStartedAt: now,
-                    trialEndsAt,
+                    status: "active",
+                    plan: "free",
+                    isOnFreePlan: true,
                     createdAt: now,
                 } as TenantRecord);
 
-            const normalizedPlan = String(tenantRecord.plan || "launch").toLowerCase();
+            const normalizedPlan = String(tenantRecord.plan || "free").toLowerCase();
             const stripeSubId = typeof tenantRecord.stripeSubId === "string" ? tenantRecord.stripeSubId : "";
-            if (normalizedPlan === "launch" && !stripeSubId) {
-                if (!tenantRecord.trialStartedAt) tenantRecord.trialStartedAt = now;
-                if (!tenantRecord.trialEndsAt) tenantRecord.trialEndsAt = trialEndsAt;
-                const accessState = getSubscriptionAccessState({
-                    plan: tenantRecord.plan,
-                    tenantStatus: tenantRecord.status,
-                    subscriptionStatus: "",
-                    trialEndsAt: tenantRecord.trialEndsAt,
-                });
-                if (accessState.isTrialExpired) {
-                    tenantRecord.status = "trial_expired";
-                } else if (!tenantRecord.status || tenantRecord.status === "onboarding") {
-                    tenantRecord.status = "trialing";
-                }
+            const tenantStatus = String(tenantRecord.status || "").toLowerCase();
+            const isLegacyTrial = ["trialing", "trial_expired"].includes(tenantStatus);
+            if (!stripeSubId && (normalizedPlan === "free" || isLegacyTrial)) {
+                tenantRecord.plan = "free";
+                tenantRecord.status = "active";
+                tenantRecord.isOnFreePlan = true;
+                delete tenantRecord.trialStartedAt;
+                delete tenantRecord.trialEndsAt;
+            } else {
+                tenantRecord.isOnFreePlan = normalizedPlan === "free";
             }
 
             const users = normalizeUsersMap(tenantRecord.users);

@@ -5,6 +5,7 @@ import {
     SidebarProvider,
 } from "@/components/ui/sidebar"
 import {KpiNavigator} from "@/components/kpi-navigator/kpi-navigator";
+import { Suspense } from "react";
 
 export const metadata = {
     title: 'KPI Navigator',
@@ -17,7 +18,9 @@ export default function Page() {
             <AppSidebar/>
             <SidebarInset>
                 <SiteHeader />
-                <KpiNavigator/>
+                <Suspense fallback={<div className="p-5 text-sm text-muted-foreground">Loading KPI Explorer...</div>}>
+                    <KpiNavigator/>
+                </Suspense>
             </SidebarInset>
         </SidebarProvider>
     )

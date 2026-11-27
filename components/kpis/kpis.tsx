@@ -2,7 +2,7 @@
 
 import Link from "next/link"
 import { useCallback, useEffect, useMemo, useState } from "react"
-import { usePathname } from "next/navigation"
+import { usePathname, useRouter, useSearchParams } from "next/navigation"
 import { AlertTriangle, CircleHelp, Download, RefreshCw, TrendingDown, TrendingUp } from "lucide-react"
 import { CartesianGrid, Line, LineChart, ResponsiveContainer, XAxis, YAxis } from "recharts"
 import { Button } from "@/components/ui/button"
@@ -15,7 +15,15 @@ import { ChartContainer, ChartTooltip, ChartTooltipContent } from "@/components/
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { formatRunStatusLabel } from "@/lib/run-status"
 import { buildForecastSeriesKey, getForecastMetadata } from "@/lib/forecast-metadata"
+import { resolveWmape } from "@/lib/forecast-metrics"
 import { useForecastCopilot } from "@/components/copilot/forecast-copilot-provider"
+import { ForecastRunSelector } from "@/components/forecasts/forecast-run-selector"
+import {
+    buildRunScopedUrl,
+    fetchForecastRuns,
+    selectDefaultForecastRun,
+    type ForecastRunOption,
+} from "@/lib/forecast-runs"
 
 type SkuMetadata = {
     sku?: string
@@ -30,7 +38,19 @@ type SkuMetadata = {
 type ValidationMetrics = {
     mae?: number
     rmse?: number
-    smape?: number
+    wmape?: number
+}
+
+type ForecastItem = {
+    sku: string
+    store?: string
+    periods?: string[]
+    demand?: Record<string, number | null>
+    forecastBaseline?: Record<string, number | null>
+}
+
+type ForecastValuesPayload = {
+    items?: ForecastItem[]
 }
 
 type ValidationPerSeries = {
@@ -83,7 +103,6 @@ type MonthlyMetric = {
 type MonthlyTotalsResult = {
     totalRevenue?: MonthlyMetric
     stockoutRiskSkus?: MonthlyMetric
-    forecastAccuracy?: MonthlyMetric
     growthRate?: MonthlyMetric
 }
 
@@ -91,24 +110,18 @@ type ReplenishmentSignalItem = {
     sku?: string
     store?: string
     risk?: string
-    daysOfCover?: number
+    daysOfCover?: number | null
     horizonDemand?: number
     predictedStockoutDate?: string | null
     recommendedReorderQty?: number
     reorderByDate?: string | null
 }
 
-type RunItem = {
-    runId: string
-    status: string
-    createdAt?: string
-    summary?: string | Record<string, unknown>
-}
+type RunItem = ForecastRunOption
 
 type TrendPoint = {
     period: string
-    accuracy: number
-    smape: number
+    wmape: number
 }
 
 type RiskRow = {
@@ -118,12 +131,12 @@ type RiskRow = {
     skuLabel: string
     abcClass: string
     method: string
-    smape: number
+    wmape: number
     mae: number
     rmse: number
     windows: number
     risk: string
-    daysOfCover: number
+    daysOfCover: number | null
     horizonDemand: number
     recommendedReorderQty: number
     predictedStockoutDate: string | null
@@ -133,7 +146,7 @@ type RiskRow = {
 type BreakdownRow = {
     label: string
     itemCount: number
-    avgSmape: number
+    avgWmape: number
     atRiskCount: number
     atRiskDemand: number
 }
@@ -186,12 +199,12 @@ const formatDateLabel = (value?: string | null) => {
         : value
 }
 
-const getRunSmape = (summary: Record<string, unknown> | null) => {
+const getRunWmape = (summary: Record<string, unknown> | null) => {
     if (!summary) return null
     const validation = summary.validation as Record<string, unknown> | undefined
     const selected = validation?.selectedModel as Record<string, unknown> | undefined
     const metrics = selected?.metrics as Record<string, unknown> | undefined
-    const value = metrics?.smape
+    const value = metrics?.wmape
     return typeof value === "number" ? value : null
 }
 
@@ -241,24 +254,24 @@ const summarizeBreakdown = (
     return Array.from(groups.entries())
         .map(([label, groupedRows]) => {
             const itemCount = groupedRows.length
-            const avgSmape = groupedRows.reduce((sum, row) => sum + row.smape, 0) / Math.max(1, itemCount)
-            const atRiskRows = groupedRows.filter((row) => row.smape >= 20 || row.risk === "Critical" || row.risk === "High")
+            const avgWmape = groupedRows.reduce((sum, row) => sum + row.wmape, 0) / Math.max(1, itemCount)
+            const atRiskRows = groupedRows.filter((row) => row.wmape >= 20 || row.risk === "Critical" || row.risk === "High")
             const atRiskDemand = atRiskRows.reduce((sum, row) => sum + row.horizonDemand, 0)
             return {
                 label,
                 itemCount,
-                avgSmape,
+                avgWmape,
                 atRiskCount: atRiskRows.length,
                 atRiskDemand,
             }
         })
-        .sort((a, b) => b.atRiskDemand - a.atRiskDemand || b.avgSmape - a.avgSmape)
+        .sort((a, b) => b.atRiskDemand - a.atRiskDemand || b.avgWmape - a.avgWmape)
 }
 
 const describeAction = (row: RiskRow) => {
     if (row.risk === "Critical") return "Replenish immediately"
-    if (row.risk === "High" && row.smape >= 25) return "Replenish and review override"
-    if (row.smape >= 30) return "Review forecast override"
+    if (row.risk === "High" && row.wmape >= 25) return "Replenish and review override"
+    if (row.wmape >= 30) return "Review forecast override"
     if (row.risk === "High" || row.risk === "Medium") return "Monitor replenishment risk"
     return "Monitor only"
 }
@@ -274,12 +287,17 @@ const hasStockoutSoon = (value?: string | null) => {
 
 export const Kpis = () => {
     const pathname = usePathname()
+    const router = useRouter()
+    const searchParams = useSearchParams()
     const { setCopilotContext } = useForecastCopilot()
+    const requestedRunId = searchParams.get("runId")?.trim() ?? ""
     const [metadata, setMetadata] = useState<Record<string, SkuMetadata>>({})
     const [reportSummary, setReportSummary] = useState<ReportSummaryPayload | null>(null)
     const [monthlyTotals, setMonthlyTotals] = useState<MonthlyTotalsResult | null>(null)
+    const [forecastItems, setForecastItems] = useState<ForecastItem[]>([])
     const [replenishmentSignals, setReplenishmentSignals] = useState<ReplenishmentSignalItem[]>([])
     const [runs, setRuns] = useState<RunItem[]>([])
+    const [selectedRunId, setSelectedRunId] = useState(requestedRunId)
     const [isLoading, setIsLoading] = useState(false)
     const [error, setError] = useState<string | null>(null)
     const [search, setSearch] = useState("")
@@ -289,44 +307,61 @@ export const Kpis = () => {
         setIsLoading(true)
         setError(null)
         try {
-            const [metaRes, reportRes, totalsRes, replenishmentRes, runsRes] = await Promise.all([
-                fetch("/api/get-skus-metadata", { cache: "no-store" }),
-                fetch("/api/get-report-summary", { cache: "no-store" }),
-                fetch("/api/get-monthly-totals", { cache: "no-store" }),
-                fetch("/api/get-replenishment-signals", { cache: "no-store" }),
-                fetch("/api/list-forecast-runs?limit=50", { cache: "no-store" }),
+            const [metaRes, reportRes, totalsRes, valuesRes, replenishmentRes, nextRuns] = await Promise.all([
+                fetch(buildRunScopedUrl("/api/get-skus-metadata", selectedRunId), { cache: "no-store" }),
+                fetch(buildRunScopedUrl("/api/get-report-summary", selectedRunId), { cache: "no-store" }),
+                fetch(buildRunScopedUrl("/api/get-monthly-totals", selectedRunId), { cache: "no-store" }),
+                fetch(buildRunScopedUrl("/api/get-merged-sku-forecast-values", selectedRunId), { cache: "no-store" }),
+                fetch(buildRunScopedUrl("/api/get-replenishment-signals?horizon=30", selectedRunId), { cache: "no-store" }),
+                fetchForecastRuns(50),
             ])
 
-            if (!metaRes.ok || !reportRes.ok || !totalsRes.ok || !replenishmentRes.ok || !runsRes.ok) {
+            if (!metaRes.ok || !reportRes.ok || !totalsRes.ok || !valuesRes.ok || !replenishmentRes.ok) {
                 throw new Error("One or more KPI data sources failed")
             }
 
             const metaJson = await metaRes.json()
             const reportJson = await reportRes.json()
             const totalsJson = await totalsRes.json()
+            const valuesJson = await valuesRes.json()
             const replenishmentJson = await replenishmentRes.json()
-            const runsJson = await runsRes.json()
 
             setMetadata(parseResult<Record<string, SkuMetadata>>(metaJson) ?? {})
             setReportSummary(parseResult<ReportSummaryPayload>(reportJson))
             setMonthlyTotals(parseResult<MonthlyTotalsResult>(totalsJson))
+            setForecastItems(parseResult<ForecastValuesPayload>(valuesJson)?.items ?? [])
             setReplenishmentSignals(parseResult<{ items?: ReplenishmentSignalItem[] }>(replenishmentJson)?.items ?? [])
-            setRuns((runsJson?.items ?? []) as RunItem[])
+            setRuns(nextRuns)
+            if (!selectedRunId) {
+                const defaultRun = selectDefaultForecastRun(nextRuns)
+                if (defaultRun?.runId) setSelectedRunId(defaultRun.runId)
+            }
         } catch (e) {
             setMetadata({})
             setReportSummary(null)
             setMonthlyTotals(null)
+            setForecastItems([])
             setReplenishmentSignals([])
             setRuns([])
             setError(e instanceof Error ? e.message : "Failed to load KPIs")
         } finally {
             setIsLoading(false)
         }
-    }, [])
+    }, [selectedRunId])
 
     useEffect(() => {
         loadData()
     }, [loadData])
+
+    useEffect(() => {
+        const params = new URLSearchParams(searchParams.toString())
+        if (selectedRunId) params.set("runId", selectedRunId)
+        else params.delete("runId")
+        const nextQuery = params.toString()
+        if (nextQuery !== searchParams.toString()) {
+            router.replace(nextQuery ? `${pathname}?${nextQuery}` : pathname, { scroll: false })
+        }
+    }, [pathname, router, searchParams, selectedRunId])
 
     const stores = useMemo(() => {
         const byMeta = Object.values(metadata).map((item) => item.store).filter((value): value is string => Boolean(value))
@@ -345,6 +380,11 @@ export const Kpis = () => {
         return map
     }, [replenishmentSignals])
 
+    const forecastBySeries = useMemo(
+        () => new Map(forecastItems.map((item) => [buildForecastSeriesKey(item.sku, item.store), item])),
+        [forecastItems]
+    )
+
     const allRiskRows = useMemo<RiskRow[]>(() => {
         const perSeries = reportSummary?.validation?.selectedModel?.perSeries ?? []
         return perSeries
@@ -358,6 +398,7 @@ export const Kpis = () => {
                 const meta = getForecastMetadata(metadata, sku, store)
                 const seriesKey = item.seriesKey || buildForecastSeriesKey(sku, store)
                 const replenishment = replenishmentBySeries.get(seriesKey)
+                const forecastItem = forecastBySeries.get(seriesKey)
                 const row: RiskRow = {
                     seriesKey,
                     sku,
@@ -370,12 +411,14 @@ export const Kpis = () => {
                         item.plannedMethod ??
                         reportSummary?.validation?.selectedModel?.model ??
                         "-",
-                    smape: toFiniteNumber(item.metrics?.smape, 0),
+                    wmape: toFiniteNumber(resolveWmape(item.metrics?.wmape, forecastItem ? [forecastItem] : undefined), 0),
                     mae: toFiniteNumber(item.metrics?.mae, 0),
                     rmse: toFiniteNumber(item.metrics?.rmse, 0),
                     windows: toFiniteNumber(item.windows, 0),
                     risk: replenishment?.risk ?? "Healthy",
-                    daysOfCover: toFiniteNumber(replenishment?.daysOfCover, 0),
+                    daysOfCover: typeof replenishment?.daysOfCover === "number" && Number.isFinite(replenishment.daysOfCover)
+                        ? replenishment.daysOfCover
+                        : null,
                     horizonDemand: toFiniteNumber(replenishment?.horizonDemand, 0),
                     recommendedReorderQty: toFiniteNumber(replenishment?.recommendedReorderQty, 0),
                     predictedStockoutDate: replenishment?.predictedStockoutDate ?? null,
@@ -384,8 +427,8 @@ export const Kpis = () => {
                 row.action = describeAction(row)
                 return row
             })
-            .sort((a, b) => b.horizonDemand - a.horizonDemand || b.smape - a.smape)
-    }, [metadata, replenishmentBySeries, reportSummary])
+            .sort((a, b) => b.horizonDemand - a.horizonDemand || b.wmape - a.wmape)
+    }, [forecastBySeries, metadata, replenishmentBySeries, reportSummary])
 
     const filteredRows = useMemo(() => {
         const query = search.trim().toLowerCase()
@@ -401,7 +444,7 @@ export const Kpis = () => {
     }, [allRiskRows, search, storeFilter])
 
     const atRiskRows = useMemo(
-        () => filteredRows.filter((row) => row.smape >= 20 || row.risk === "Critical" || row.risk === "High"),
+        () => filteredRows.filter((row) => row.wmape >= 20 || row.risk === "Critical" || row.risk === "High"),
         [filteredRows]
     )
 
@@ -411,7 +454,7 @@ export const Kpis = () => {
                 .sort((a, b) => {
                     const stockoutWeight = Number(hasStockoutSoon(b.predictedStockoutDate)) - Number(hasStockoutSoon(a.predictedStockoutDate))
                     if (stockoutWeight !== 0) return stockoutWeight
-                    return b.horizonDemand - a.horizonDemand || b.smape - a.smape
+                    return b.horizonDemand - a.horizonDemand || b.wmape - a.wmape
                 })
                 .slice(0, 10),
         [filteredRows]
@@ -419,26 +462,28 @@ export const Kpis = () => {
 
     const latestAndPrev = useMemo(() => {
         const sorted = [...runs].sort((a, b) => new Date(b.createdAt ?? 0).getTime() - new Date(a.createdAt ?? 0).getTime())
-        const latest = sorted[0]
-        const previous = sorted[1]
+        const latest = sorted.find((run) => run.runId === selectedRunId) ?? sorted.find((run) => !run.isScenario) ?? sorted[0]
+        const previous = latest?.parentRunId
+            ? sorted.find((run) => run.runId === latest.parentRunId)
+            : sorted.find((run) => run.runId !== latest?.runId && !run.isScenario)
         const latestSummary = parseSummary(latest?.summary)
         const previousSummary = parseSummary(previous?.summary)
-        const latestSmape = getRunSmape(latestSummary)
-        const prevSmape = getRunSmape(previousSummary)
+        const latestWmape = getRunWmape(latestSummary)
+        const prevWmape = getRunWmape(previousSummary)
         return {
             latest,
             previous,
-            latestSmape,
-            prevSmape,
+            latestWmape,
+            prevWmape,
             latestModel: getRunModel(latestSummary),
-            delta: latestSmape !== null && prevSmape !== null ? latestSmape - prevSmape : null,
+            delta: latestWmape !== null && prevWmape !== null ? latestWmape - prevWmape : null,
         }
-    }, [runs])
+    }, [runs, selectedRunId])
 
     useEffect(() => {
         const primaryRow = topActions[0] ?? filteredRows[0] ?? null
         setCopilotContext({
-            runId: latestAndPrev.latest?.runId ?? null,
+            runId: selectedRunId || latestAndPrev.latest?.runId || null,
             pageId: "kpis",
             route: pathname || "/kpis",
             contextMode: "analysis",
@@ -447,38 +492,38 @@ export const Kpis = () => {
         })
 
         return () => setCopilotContext(null)
-    }, [filteredRows, latestAndPrev.latest?.runId, pathname, setCopilotContext, storeFilter, topActions])
+    }, [filteredRows, latestAndPrev.latest?.runId, pathname, selectedRunId, setCopilotContext, storeFilter, topActions])
 
     const trend = useMemo<TrendPoint[]>(() => {
         const sorted = [...runs].sort((a, b) => new Date(a.createdAt ?? 0).getTime() - new Date(b.createdAt ?? 0).getTime())
         const points = sorted
+            .filter((run) => !run.isScenario)
             .map((run, index) => {
                 const summary = parseSummary(run.summary)
-                const smape = getRunSmape(summary)
-                if (smape === null) return null
+                const wmape = getRunWmape(summary)
+                if (wmape === null) return null
                 return {
                     period: formatTrendLabel(run, getRunModel(summary), index),
-                    smape: Number(smape.toFixed(2)),
-                    accuracy: Number((100 - smape).toFixed(2)),
+                    wmape: Number(wmape.toFixed(2)),
                 }
             })
             .filter((point): point is TrendPoint => point !== null)
             .slice(-TREND_RUN_LIMIT)
 
         if (points.length > 0) return points
-        const fallback = toFiniteNumber(reportSummary?.validation?.selectedModel?.metrics?.smape, 0)
-        return [{ period: "Current Run", smape: fallback, accuracy: Number((100 - fallback).toFixed(2)) }]
-    }, [reportSummary, runs])
+        const fallback = resolveWmape(reportSummary?.validation?.selectedModel?.metrics?.wmape, forecastItems)
+        return fallback === null ? [] : [{ period: "Current Run", wmape: Number(fallback.toFixed(2)) }]
+    }, [forecastItems, reportSummary, runs])
 
     const breakdownByStore = useMemo(() => summarizeBreakdown(filteredRows, (row) => row.store), [filteredRows])
     const breakdownByClass = useMemo(() => summarizeBreakdown(filteredRows, (row) => row.abcClass), [filteredRows])
     const breakdownByMethod = useMemo(() => summarizeBreakdown(filteredRows, (row) => row.method), [filteredRows])
 
     const stats = useMemo(() => {
-        const overallSmape =
-            typeof reportSummary?.validation?.selectedModel?.metrics?.smape === "number"
-                ? reportSummary.validation.selectedModel.metrics.smape
-                : filteredRows.reduce((sum, row) => sum + row.smape, 0) / Math.max(1, filteredRows.length)
+        const overallWmape = resolveWmape(
+            reportSummary?.validation?.selectedModel?.metrics?.wmape,
+            forecastItems
+        ) ?? (filteredRows.length > 0 ? filteredRows.reduce((sum, row) => sum + row.wmape, 0) / filteredRows.length : 0)
         const avgMae =
             typeof reportSummary?.validation?.selectedModel?.metrics?.mae === "number"
                 ? reportSummary.validation.selectedModel.metrics.mae
@@ -490,12 +535,11 @@ export const Kpis = () => {
         const demandAtRisk = atRiskRows.reduce((sum, row) => sum + row.horizonDemand, 0)
         const aClassAtRisk = atRiskRows.filter((row) => row.abcClass === "A").length
         const stockoutIn7Days = filteredRows.filter((row) => hasStockoutSoon(row.predictedStockoutDate)).length
-        const overrideCandidates = filteredRows.filter((row) => row.smape >= 25 || (row.risk === "Critical" && row.smape >= 15)).length
+        const overrideCandidates = filteredRows.filter((row) => row.wmape >= 25 || (row.risk === "Critical" && row.wmape >= 15)).length
         const revenueOutlook = toFiniteNumber(monthlyTotals?.totalRevenue?.value, 0)
         const growthRate = toFiniteNumber(monthlyTotals?.growthRate?.value, 0)
         return {
-            accuracyIndex: Math.max(0, 100 - overallSmape),
-            smape: overallSmape,
+            wmape: overallWmape,
             avgMae,
             avgRmse,
             demandAtRisk,
@@ -505,7 +549,7 @@ export const Kpis = () => {
             revenueOutlook,
             growthRate,
         }
-    }, [atRiskRows, filteredRows, monthlyTotals, reportSummary])
+    }, [atRiskRows, filteredRows, forecastItems, monthlyTotals, reportSummary])
 
     const assumptionsImpact = reportSummary?.futureAssumptionsDiagnostics?.dailyForecastImpact
     const assumptionsApplied = Boolean(reportSummary?.futureAssumptionsDiagnostics?.actionableOverridesProvided)
@@ -517,10 +561,11 @@ export const Kpis = () => {
                     <div>
                         <h1 className="text-3xl font-bold text-foreground">KPIs</h1>
                         <p className="mt-1 text-muted-foreground">
-                            Forecast health, operational exposure, and priority actions for the latest run.
+                            Forecast quality, operational exposure, and priority actions for the selected baseline or scenario run.
                         </p>
                     </div>
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                        <ForecastRunSelector runs={runs} value={selectedRunId} onValueChange={setSelectedRunId} />
                         <Button variant="outline" size="icon" onClick={loadData} disabled={isLoading} aria-label="Refresh KPIs">
                             <RefreshCw className={`h-4 w-4 ${isLoading ? "animate-spin" : ""}`} />
                         </Button>
@@ -529,17 +574,17 @@ export const Kpis = () => {
                             size="icon"
                             disabled={topActions.length === 0}
                             onClick={() => {
-                                const headers = ["SKU", "Store", "ABC", "Method", "sMAPE", "MAE", "RMSE", "Risk", "Days Of Cover", "Action"]
+                                const headers = ["SKU", "Store", "ABC", "Method", "wMAPE", "MAE", "RMSE", "Risk", "Days Of Cover", "Action"]
                                 const rows = topActions.map((row) => [
                                     row.sku,
                                     row.store,
                                     row.abcClass,
                                     row.method,
-                                    row.smape.toFixed(2),
+                                    row.wmape.toFixed(2),
                                     row.mae.toFixed(2),
                                     row.rmse.toFixed(2),
                                     row.risk,
-                                    row.daysOfCover.toFixed(1),
+                                    row.daysOfCover === null ? "" : row.daysOfCover.toFixed(1),
                                     row.action,
                                 ])
                                 const csv = [headers.join(","), ...rows.map((row) => row.join(","))].join("\n")
@@ -583,8 +628,8 @@ export const Kpis = () => {
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                    <Badge variant="outline">Accuracy index = 100 - sMAPE</Badge>
-                    <Badge variant="outline">At-risk = sMAPE ≥ 20% or replenishment risk High/Critical</Badge>
+                    <Badge variant="outline">wMAPE is the primary forecast quality measure; lower is better</Badge>
+                    <Badge variant="outline">At-risk = wMAPE ≥ 20% or replenishment risk High/Critical</Badge>
                     <Badge variant="outline">MAE and RMSE are raw demand-unit errors</Badge>
                     {assumptionsApplied ? <Badge variant="outline">Forecast assumptions applied</Badge> : null}
                 </div>
@@ -600,39 +645,29 @@ export const Kpis = () => {
                     </div>
                 ) : (
                     <>
-                        <div className="grid gap-4 grid-cols-1 sm:grid-cols-2 xl:grid-cols-7">
+                        <div className="grid gap-4 grid-cols-1 sm:grid-cols-2 xl:grid-cols-6">
                             <Card className="flex h-full flex-col gap-0 py-3">
                                 <CardHeader>
                                     <CardTitle className="text-sm">
-                                        <MetricTooltip label="Forecast Accuracy Index" formula="Accuracy index = 100 - sMAPE" />
+                                        <MetricTooltip label="Forecast Quality (wMAPE)" formula="wMAPE = sum(|Forecast - Demand|) / sum(|Demand|) * 100; lower is better" />
                                     </CardTitle>
                                 </CardHeader>
                                 <CardContent className="mt-auto">
-                                    <p className="text-2xl font-bold">{formatPercent(stats.accuracyIndex)}</p>
-                                </CardContent>
-                            </Card>
-                            <Card className="flex h-full flex-col gap-0 py-3">
-                                <CardHeader>
-                                    <CardTitle className="text-sm">
-                                        <MetricTooltip label="Forecast Error (sMAPE)" formula="sMAPE = mean(2 * |Forecast - Demand| / (|Forecast| + |Demand|)) * 100" />
-                                    </CardTitle>
-                                </CardHeader>
-                                <CardContent className="mt-auto">
-                                    <p className="text-2xl font-bold">{formatPercent(stats.smape)}</p>
+                                    <p className="text-2xl font-bold">{formatPercent(stats.wmape)}</p>
                                 </CardContent>
                             </Card>
                             <Card className="flex h-full flex-col gap-0 py-3">
                                 <CardHeader><CardTitle className="text-sm">Revenue Outlook</CardTitle></CardHeader>
                                 <CardContent className="mt-auto">
                                     <p className="text-2xl font-bold">{compactNumber(stats.revenueOutlook)}</p>
-                                    <p className="text-xs text-muted-foreground">Growth {formatPercent(stats.growthRate)}</p>
+                                    <p className="text-xs text-muted-foreground">Demand growth {formatPercent(stats.growthRate)}</p>
                                 </CardContent>
                             </Card>
                             <Card className="flex h-full flex-col gap-0 py-3">
                                 <CardHeader><CardTitle className="text-sm">Demand At Risk</CardTitle></CardHeader>
                                 <CardContent className="mt-auto">
                                     <p className="text-2xl font-bold">{compactNumber(stats.demandAtRisk)}</p>
-                                    <p className="text-xs text-muted-foreground">30-day demand on exposed series</p>
+                                    <p className="text-xs text-muted-foreground">Selected run&apos;s 30-day demand on High/Critical or high-error series</p>
                                 </CardContent>
                             </Card>
                             <Card className="flex h-full flex-col gap-0 py-3">
@@ -662,13 +697,13 @@ export const Kpis = () => {
 
                         <div className="grid gap-4 grid-cols-1 xl:grid-cols-3">
                             <Card>
-                                <CardHeader><CardTitle>Accuracy By Store</CardTitle></CardHeader>
+                                <CardHeader><CardTitle>wMAPE By Store</CardTitle></CardHeader>
                                 <CardContent className="overflow-auto">
                                     <Table>
                                         <TableHeader>
                                             <TableRow>
                                                 <TableHead>Store</TableHead>
-                                                <TableHead className="text-right">sMAPE</TableHead>
+                                                <TableHead className="text-right">wMAPE</TableHead>
                                                 <TableHead className="text-right">At Risk</TableHead>
                                             </TableRow>
                                         </TableHeader>
@@ -676,7 +711,7 @@ export const Kpis = () => {
                                             {breakdownByStore.slice(0, 8).map((row) => (
                                                 <TableRow key={row.label}>
                                                     <TableCell>{row.label}</TableCell>
-                                                    <TableCell className="text-right">{row.avgSmape.toFixed(2)}%</TableCell>
+                                                    <TableCell className="text-right">{row.avgWmape.toFixed(2)}%</TableCell>
                                                     <TableCell className="text-right">{row.atRiskCount}</TableCell>
                                                 </TableRow>
                                             ))}
@@ -685,13 +720,13 @@ export const Kpis = () => {
                                 </CardContent>
                             </Card>
                             <Card>
-                                <CardHeader><CardTitle>Accuracy By ABC Class</CardTitle></CardHeader>
+                                <CardHeader><CardTitle>wMAPE By ABC Class</CardTitle></CardHeader>
                                 <CardContent className="overflow-auto">
                                     <Table>
                                         <TableHeader>
                                             <TableRow>
                                                 <TableHead>Class</TableHead>
-                                                <TableHead className="text-right">sMAPE</TableHead>
+                                                <TableHead className="text-right">wMAPE</TableHead>
                                                 <TableHead className="text-right">Demand At Risk</TableHead>
                                             </TableRow>
                                         </TableHeader>
@@ -699,7 +734,7 @@ export const Kpis = () => {
                                             {breakdownByClass.map((row) => (
                                                 <TableRow key={row.label}>
                                                     <TableCell>{row.label}</TableCell>
-                                                    <TableCell className="text-right">{row.avgSmape.toFixed(2)}%</TableCell>
+                                                    <TableCell className="text-right">{row.avgWmape.toFixed(2)}%</TableCell>
                                                     <TableCell className="text-right">{compactNumber(row.atRiskDemand)}</TableCell>
                                                 </TableRow>
                                             ))}
@@ -715,7 +750,7 @@ export const Kpis = () => {
                                             <TableRow>
                                                 <TableHead>Method</TableHead>
                                                 <TableHead className="text-right">Series</TableHead>
-                                                <TableHead className="text-right">sMAPE</TableHead>
+                                                <TableHead className="text-right">wMAPE</TableHead>
                                             </TableRow>
                                         </TableHeader>
                                         <TableBody>
@@ -723,7 +758,7 @@ export const Kpis = () => {
                                                 <TableRow key={row.label}>
                                                     <TableCell>{row.label}</TableCell>
                                                     <TableCell className="text-right">{row.itemCount}</TableCell>
-                                                    <TableCell className="text-right">{row.avgSmape.toFixed(2)}%</TableCell>
+                                                    <TableCell className="text-right">{row.avgWmape.toFixed(2)}%</TableCell>
                                                 </TableRow>
                                             ))}
                                         </TableBody>
@@ -743,7 +778,7 @@ export const Kpis = () => {
                                             <TableHead>SKU-Location</TableHead>
                                             <TableHead>ABC</TableHead>
                                             <TableHead>Method</TableHead>
-                                            <TableHead className="text-right">sMAPE</TableHead>
+                                            <TableHead className="text-right">wMAPE</TableHead>
                                             <TableHead>Risk</TableHead>
                                             <TableHead className="text-right">Days Of Cover</TableHead>
                                             <TableHead className="text-right">Demand Exposure</TableHead>
@@ -757,14 +792,14 @@ export const Kpis = () => {
                                                 <TableCell className="font-medium">{row.skuLabel}</TableCell>
                                                 <TableCell>{row.abcClass}</TableCell>
                                                 <TableCell>{row.method}</TableCell>
-                                                <TableCell className="text-right">{row.smape.toFixed(2)}%</TableCell>
+                                                <TableCell className="text-right">{row.wmape.toFixed(2)}%</TableCell>
                                                 <TableCell>{row.risk}</TableCell>
-                                                <TableCell className="text-right">{row.daysOfCover.toFixed(1)}</TableCell>
+                                                <TableCell className="text-right">{row.daysOfCover === null ? "--" : row.daysOfCover.toFixed(1)}</TableCell>
                                                 <TableCell className="text-right">{compactNumber(row.horizonDemand)}</TableCell>
                                                 <TableCell>{row.action}</TableCell>
                                                 <TableCell className="text-right">
                                                     <Button variant="outline" size="sm" asChild>
-                                                        <Link href={`/forecasts/forecast-editor?sku=${encodeURIComponent(row.sku)}&store=${encodeURIComponent(row.store)}`}>
+                                                        <Link href={`/forecasts/forecast-editor?sku=${encodeURIComponent(row.sku)}&store=${encodeURIComponent(row.store)}&runId=${encodeURIComponent(selectedRunId)}`}>
                                                             Open Editor
                                                         </Link>
                                                     </Button>
@@ -817,8 +852,7 @@ export const Kpis = () => {
                                 <CardContent>
                                     <ChartContainer
                                         config={{
-                                            accuracy: { label: "Accuracy", color: "hsl(var(--chart-1))" },
-                                            smape: { label: "sMAPE", color: "hsl(var(--chart-3))" },
+                                            wmape: { label: "wMAPE", color: "hsl(var(--chart-3))" },
                                         }}
                                         className="h-[280px] w-full"
                                     >
@@ -828,8 +862,7 @@ export const Kpis = () => {
                                                 <XAxis dataKey="period" tick={{ fontSize: 12 }} />
                                                 <YAxis tick={{ fontSize: 12 }} />
                                                 <ChartTooltip content={<ChartTooltipContent />} />
-                                                <Line type="monotone" dataKey="accuracy" stroke="var(--color-accuracy)" strokeWidth={2} dot={{ r: 3 }} activeDot={{ r: 5 }} />
-                                                <Line type="monotone" dataKey="smape" stroke="var(--color-smape)" strokeWidth={2} dot={{ r: 3 }} activeDot={{ r: 5 }} />
+                                                <Line type="monotone" dataKey="wmape" stroke="var(--color-wmape)" strokeWidth={2} dot={{ r: 3 }} activeDot={{ r: 5 }} />
                                             </LineChart>
                                         </ResponsiveContainer>
                                     </ChartContainer>
@@ -842,18 +875,18 @@ export const Kpis = () => {
                                 </CardHeader>
                                 <CardContent className="space-y-4 text-sm">
                                     <div>
-                                        <p className="text-muted-foreground">Latest run</p>
+                                        <p className="text-muted-foreground">Selected run</p>
                                         <p className="font-medium">{latestAndPrev.latest?.runId ?? "-"}</p>
                                         <Badge variant="secondary" className="mt-1">{formatRunStatusLabel(latestAndPrev.latest?.status)}</Badge>
                                     </div>
                                     <div>
-                                        <p className="text-muted-foreground">Selected model sMAPE</p>
+                                        <p className="text-muted-foreground">Selected model wMAPE</p>
                                         <p className="font-medium">
-                                            {latestAndPrev.latestSmape !== null ? formatPercent(latestAndPrev.latestSmape, 2) : "--"}
+                                            {latestAndPrev.latestWmape !== null ? formatPercent(latestAndPrev.latestWmape, 2) : "--"}
                                         </p>
                                     </div>
                                     <div>
-                                        <p className="text-muted-foreground">Vs previous run</p>
+                                        <p className="text-muted-foreground">Vs parent/previous baseline</p>
                                         {latestAndPrev.delta === null ? (
                                             <span className="font-medium">--</span>
                                         ) : latestAndPrev.delta <= 0 ? (

@@ -22,9 +22,9 @@ const sections = [
     ],
   },
   {
-    title: "Subscriptions, trials, and billing",
+    title: "Subscriptions and billing",
     paragraphs: [
-      "Paid plans, trials, promotional pricing, and enterprise terms may vary by tenant. Unless a separate written commercial term says otherwise, subscription fees renew for the active billing period and may be cancelled before the next renewal takes effect.",
+      "The Free plan does not expire. Paid plans, promotional pricing, and enterprise terms may vary by tenant. Unless a separate written commercial term says otherwise, subscription fees renew for the active billing period and may be cancelled before the next renewal takes effect.",
       "You are responsible for any taxes, duties, or bank fees associated with your subscription unless they are already included in quoted pricing.",
     ],
   },

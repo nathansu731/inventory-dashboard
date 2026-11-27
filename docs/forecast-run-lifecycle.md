@@ -109,6 +109,7 @@ Current artifacts:
 - `report_summary.json`
 - `replenishment_signals.json`
 - `sku_forecast_values.json`
+- `forecast_vintages.json`
 
 These artifacts are the main contract between the forecasting engine and the dashboard application.
 
@@ -146,14 +147,24 @@ Forecast editing does not retrain the model in place.
 
 Instead, the current product uses a scenario-oriented pattern:
 - start from a base run
-- apply overrides or edited values
+- apply price or forecast-quantity overrides
 - generate a scenario run
 - compare base and edited results
+
+Manual edit semantics:
+- `forecastAdjustment` is a post-model planning override and is added to the baseline quantity in daily, summary, navigator, and replenishment views
+- `demandAdjustment` is a correction to reviewed historical demand and does not retrain the model
+- a new model forecast requires a new baseline run from corrected source data
+- scenario revenue is shown only when valid unit-price history exists
 
 Important implications:
 - base run artifacts remain intact
 - scenario runs are traceable through `parentRunId`
 - edited outputs can be compared without destroying the original execution
+- Forecast Editor, Navigator, Forecasting Summary, and Replenishments use the shared run selector; scenarios do not need a separate dropdown
+- unscoped Dashboard/Overview requests resolve the baseline portfolio (latest completed run per SKU/location), so completing a scenario cannot silently replace the tenant's operational context
+- legacy baseline runs without per-SKU revenue maps are recovered from their retained source snapshot; if any active series cannot be recovered, portfolio revenue is withheld and the API reports incomplete coverage
+- pages with run dropdowns remain immutable run views and default to the latest completed baseline unless a scenario run is explicitly selected
 
 ## 9. Replenishment Lifecycle
 

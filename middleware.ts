@@ -1,8 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 
 const PUBLIC_PATHS = ["/login", "/signup", "/confirm", "/reset-password", "/terms", "/privacy", "/api/auth", "/images"];
+const PUBLIC_EXACT_PATHS = new Set(["/api/stripe/webhook"]);
 
 const isPublicPath = (pathname: string) => {
+    if (PUBLIC_EXACT_PATHS.has(pathname)) {
+        return true;
+    }
     if (PUBLIC_PATHS.some((path) => pathname.startsWith(path))) {
         return true;
     }

@@ -6,15 +6,17 @@ export async function POST(request: Request) {
   const { idToken, cookiesToSet, errorResponse, tenantRecord } = await getAuthenticatedApiContext({ allowRestricted: true })
   if (errorResponse || !idToken) return errorResponse!
 
-  let body: { customerId?: string; returnUrl?: string } = {}
+  let body: { customerId?: string; subscriptionId?: string; returnUrl?: string } = {}
   try {
-    body = (await request.json()) as { customerId?: string; returnUrl?: string }
+    body = (await request.json()) as { customerId?: string; subscriptionId?: string; returnUrl?: string }
   } catch {
     body = {}
   }
 
   const customerId = typeof body.customerId === "string" ? body.customerId : ""
+  const subscriptionId = typeof body.subscriptionId === "string" ? body.subscriptionId : ""
   const tenantCustomerId = typeof tenantRecord?.stripeCustomerId === "string" ? tenantRecord.stripeCustomerId : ""
+  const tenantSubscriptionId = typeof tenantRecord?.stripeSubId === "string" ? tenantRecord.stripeSubId : ""
   if (!customerId) {
     const response = NextResponse.json({ error: "missing_customer_id" }, { status: 400 })
     for (const cookie of cookiesToSet) {
@@ -23,6 +25,13 @@ export async function POST(request: Request) {
     return response
   }
   if (!tenantCustomerId || customerId !== tenantCustomerId) {
+    const response = NextResponse.json({ error: "forbidden" }, { status: 403 })
+    for (const cookie of cookiesToSet) {
+      response.cookies.set(cookie.name, cookie.value, cookie.options)
+    }
+    return response
+  }
+  if (subscriptionId && (!tenantSubscriptionId || subscriptionId !== tenantSubscriptionId)) {
     const response = NextResponse.json({ error: "forbidden" }, { status: 403 })
     for (const cookie of cookiesToSet) {
       response.cookies.set(cookie.name, cookie.value, cookie.options)
@@ -46,6 +55,18 @@ export async function POST(request: Request) {
     const session = await stripe.billingPortal.sessions.create({
       customer: customerId,
       return_url: returnUrl,
+      ...(subscriptionId
+        ? {
+            flow_data: {
+              type: "subscription_cancel" as const,
+              subscription_cancel: { subscription: subscriptionId },
+              after_completion: {
+                type: "redirect" as const,
+                redirect: { return_url: returnUrl },
+              },
+            },
+          }
+        : {}),
     })
 
     const response = NextResponse.json({ url: session.url })

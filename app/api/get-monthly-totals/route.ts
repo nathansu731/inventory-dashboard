@@ -7,11 +7,13 @@
 * */
 export async function GET(request: Request) {
   const { appsyncRequest } = await import("@/lib/appsync")
+  const { buildInventorySeriesKey, loadInventorySnapshot } = await import("@/lib/inventory-snapshot")
+  const { buildReplenishmentRows } = await import("@/lib/replenishments")
   const { getAuthenticatedApiContext } = await import("@/lib/server-auth")
   const { NextResponse } = await import("next/server")
 
-  const { idToken, cookiesToSet, errorResponse } = await getAuthenticatedApiContext()
-  if (errorResponse || !idToken) return errorResponse!
+  const { idToken, cookiesToSet, errorResponse, tokenCtx } = await getAuthenticatedApiContext()
+  if (errorResponse || !idToken || !tokenCtx) return errorResponse!
 
   const { searchParams } = new URL(request.url)
   const runId = searchParams.get("runId")
@@ -22,11 +24,59 @@ export async function GET(request: Request) {
         status
         result
       }
+      getMergedSkuForecastValues(runId: $runId) {
+        status
+        result
+      }
+      getSKUsMetadata(runId: $runId) { status result }
+      getDailyForecasts(runId: $runId) { status result }
     }
   `
 
   const json = await appsyncRequest(idToken, query, { runId })
-  const response = NextResponse.json(json.data.getMonthlyTotals)
+  const monthlyPayload = json.data.getMonthlyTotals
+  const mergedPayload = json.data.getMergedSkuForecastValues
+  const metadataPayload = json.data.getSKUsMetadata
+  const dailyPayload = json.data.getDailyForecasts
+  const monthlyResult = typeof monthlyPayload?.result === "string"
+    ? JSON.parse(monthlyPayload.result)
+    : monthlyPayload?.result
+  const mergedResult = typeof mergedPayload?.result === "string"
+    ? JSON.parse(mergedPayload.result)
+    : mergedPayload?.result
+
+  const mergedItems = Array.isArray(mergedResult?.items) ? mergedResult.items : []
+  const metadataResult = typeof metadataPayload?.result === "string" ? JSON.parse(metadataPayload.result) : metadataPayload?.result
+  const dailyResult = typeof dailyPayload?.result === "string" ? JSON.parse(dailyPayload.result) : dailyPayload?.result
+  const inventorySnapshot = await loadInventorySnapshot(tokenCtx.tenantId)
+  const inventoryBySeries = inventorySnapshot.rows.reduce<Record<string, { onHand: number; asOfDate?: string | null }>>((acc, row) => {
+    acc[buildInventorySeriesKey(row.sku, row.store)] = { onHand: row.onHand, asOfDate: row.asOfDate }
+    return acc
+  }, {})
+  const replenishmentRows = buildReplenishmentRows(
+    (metadataResult ?? {}) as Record<string, { store?: string; skuDesc?: string; ABCclass?: string; ABCpercentage?: number }>,
+    Array.isArray(dailyResult) ? dailyResult : [],
+    30,
+    inventoryBySeries
+  )
+  const atRiskCount = replenishmentRows.filter((row) => row.risk === "Critical" || row.risk === "High").length
+  const atRiskVariance = replenishmentRows.length > 0 ? -(atRiskCount / replenishmentRows.length) : 0
+  const result = monthlyResult && typeof monthlyResult === "object"
+    ? {
+        ...monthlyResult,
+        ...(mergedItems.length > 0 ? {
+          stockoutRiskSkus: {
+            value: atRiskCount,
+            variance: Number(atRiskVariance.toFixed(3)),
+            status: atRiskVariance < -0.001 ? "negative" : "stable",
+          },
+        } : {}),
+      }
+    : monthlyResult
+  const response = NextResponse.json({
+    ...monthlyPayload,
+    result: typeof monthlyPayload?.result === "string" ? JSON.stringify(result) : result,
+  })
   for (const cookie of cookiesToSet) {
     response.cookies.set(cookie.name, cookie.value, cookie.options)
   }

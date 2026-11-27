@@ -1,75 +1,60 @@
 import { NextResponse } from "next/server";
-import { headers } from "next/headers";
 import { stripe } from "../../../lib/stripe";
-import { getAuthenticatedApiContext } from "@/lib/server-auth";
-
-const normalizePlanKey = (value) => {
-    const plan = String(value || "").toLowerCase().trim();
-    if (plan === "enterprise") return "enterprise";
-    if (plan === "professional" || plan === "core" || plan === "pro") return "professional";
-    if (plan === "launch" || plan === "free") return "launch";
-    return "";
-};
+import { getAuthenticatedApiContext, withAuthCookies } from "@/lib/server-auth";
+import { billingPlanForPriceId } from "@/lib/billing-sync";
 
 export async function POST(request) {
     try {
-        const { errorResponse, tenantRecord } = await getAuthenticatedApiContext({ allowRestricted: true });
+        const { cookiesToSet, errorResponse, tenantRecord, tokenCtx } = await getAuthenticatedApiContext({ allowRestricted: true });
         if (errorResponse) return errorResponse;
+        if (!tenantRecord || !tokenCtx) {
+            return withAuthCookies(NextResponse.json({ error: "missing_tenant" }, { status: 403 }), cookiesToSet);
+        }
 
-        const headersList = await headers();
-        const origin = headersList.get("origin");
+        const origin = new URL(request.url).origin;
 
         const body = await request.json();
-        const { price, mode, metadata, customerEmail, clientReferenceId, stripeCustomerId } = body;
+        const { price, mode, metadata, customerEmail, stripeCustomerId } = body;
         const tenantCustomerId = typeof tenantRecord?.stripeCustomerId === "string" ? tenantRecord.stripeCustomerId : "";
-        const tenantEmail = typeof tenantRecord?.primaryUserEmail === "string" ? tenantRecord.primaryUserEmail : "";
+        const tenantEmail = typeof tenantRecord?.primaryUserEmail === "string"
+            ? tenantRecord.primaryUserEmail.toLowerCase()
+            : tokenCtx?.email || "";
+        const planKey = billingPlanForPriceId(price);
 
-        if (!price || !mode) {
-            return NextResponse.json(
-                { error: "Missing price or mode" },
+        if (!price || mode !== "subscription") {
+            return withAuthCookies(NextResponse.json(
+                { error: "Invalid checkout request" },
                 { status: 400 },
-            );
+            ), cookiesToSet);
+        }
+        if (!planKey) {
+            return withAuthCookies(NextResponse.json({ error: "Price is not configured for a self-service plan" }, { status: 400 }), cookiesToSet);
         }
         if (stripeCustomerId && tenantCustomerId && stripeCustomerId !== tenantCustomerId) {
-            return NextResponse.json({ error: "forbidden" }, { status: 403 });
+            return withAuthCookies(NextResponse.json({ error: "forbidden" }, { status: 403 }), cookiesToSet);
         }
         if (customerEmail && tenantEmail && customerEmail.toLowerCase() !== tenantEmail.toLowerCase()) {
-            return NextResponse.json({ error: "forbidden" }, { status: 403 });
+            return withAuthCookies(NextResponse.json({ error: "forbidden" }, { status: 403 }), cookiesToSet);
         }
 
-        const planKey = normalizePlanKey(metadata?.plan_key || metadata?.plan);
-        let customerId = typeof stripeCustomerId === "string" && stripeCustomerId.startsWith("cus_")
-            ? stripeCustomerId
-            : "";
+        let customerId = tenantCustomerId;
 
-        if (!customerId && customerEmail) {
+        if (!customerId && tenantEmail) {
             const customerSearch = await stripe.customers.list({
-                email: customerEmail,
+                email: tenantEmail,
                 limit: 1,
             });
             customerId = customerSearch.data[0]?.id || "";
         }
 
-        let existingSubscriptions = [];
-        if (customerId) {
-            const existing = await stripe.subscriptions.list({
-                customer: customerId,
-                status: "all",
-                limit: 10,
-            });
-            existingSubscriptions = existing.data || [];
-        }
-
-        const activeOrTrialing = existingSubscriptions.find((sub) =>
-            ["trialing", "active", "past_due", "unpaid"].includes(String(sub.status || "").toLowerCase())
-        );
-        const trialingSub = existingSubscriptions.find((sub) => String(sub.status || "").toLowerCase() === "trialing");
-        const currentPriceId = activeOrTrialing?.items?.data?.[0]?.price?.id || "";
-        const isPlanChangeDuringTrial = Boolean(trialingSub && currentPriceId && currentPriceId !== price);
-
-        if (isPlanChangeDuringTrial && trialingSub?.id) {
-            await stripe.subscriptions.cancel(trialingSub.id, { prorate: false, invoice_now: false });
-        }
+        const authoritativeMetadata = {
+            ...(metadata && typeof metadata === "object" ? metadata : {}),
+            plan_key: planKey,
+            plan: planKey,
+            tenant_id: tokenCtx?.tenantId || "",
+            user_sub: tokenCtx?.sub || "",
+            email: tenantEmail,
+        };
 
         const sessionPayload = {
             line_items: [
@@ -78,26 +63,22 @@ export async function POST(request) {
                     quantity: 1,
                 },
             ],
-            mode,
+            mode: "subscription",
             customer: customerId || undefined,
-            customer_email: customerId ? undefined : customerEmail || undefined,
-            client_reference_id: clientReferenceId || undefined,
-            metadata: metadata || undefined,
+            customer_email: customerId ? undefined : tenantEmail || undefined,
+            client_reference_id: tokenCtx?.sub || undefined,
+            metadata: authoritativeMetadata,
             success_url: `${origin}/success?session_id={CHECKOUT_SESSION_ID}`,
             cancel_url: `${origin}/?canceled=true`,
         };
 
-        if (mode === "subscription") {
-            sessionPayload.subscription_data = {
-                metadata: {
-                    plan_key: planKey || undefined,
-                },
-            };
-        }
+        sessionPayload.subscription_data = {
+            metadata: authoritativeMetadata,
+        };
 
         const session = await stripe.checkout.sessions.create(sessionPayload);
 
-        return NextResponse.json({ url: session.url });
+        return withAuthCookies(NextResponse.json({ url: session.url }), cookiesToSet);
     } catch (err) {
         return NextResponse.json(
             { error: err.message },

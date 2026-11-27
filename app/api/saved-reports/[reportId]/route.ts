@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server"
 import { DeleteItemCommand, DynamoDBClient, GetItemCommand } from "@aws-sdk/client-dynamodb"
 import { marshall, unmarshall } from "@aws-sdk/util-dynamodb"
+import { isWithinReportHistory, normalizePlanKey, type PlanKey } from "@/lib/plan-entitlements"
 
 const resolveRegion = () => {
   return process.env.AWS_REGION || process.env.COGNITO_REGION || ""
@@ -19,8 +20,7 @@ type SavedReportSnapshot = {
   doneCount: number
   failedCount: number
   scenarioCount?: number
-  averageSmape: number | null
-  averageAccuracy: number | null
+  averageWmape: number | null
   averageTotalSkus: number | null
   totalSeries?: number
   highErrorSeries?: number
@@ -62,8 +62,7 @@ const sanitizeSnapshot = (input: unknown): SavedReportSnapshot | null => {
     doneCount: toCount(obj.doneCount),
     failedCount: toCount(obj.failedCount),
     scenarioCount: toCount(obj.scenarioCount),
-    averageSmape: toNullableNumber(obj.averageSmape),
-    averageAccuracy: toNullableNumber(obj.averageAccuracy),
+    averageWmape: toNullableNumber(obj.averageWmape),
     averageTotalSkus: toNullableNumber(obj.averageTotalSkus),
     totalSeries: toCount(obj.totalSeries),
     highErrorSeries: toCount(obj.highErrorSeries),
@@ -88,21 +87,21 @@ const getTenantContext = async () => {
   const { getAuthenticatedApiContext } = await import("@/lib/server-auth")
   const { getTenantIdFromToken } = await import("@/lib/auth")
 
-  const { idToken, cookiesToSet, errorResponse } = await getAuthenticatedApiContext()
+  const { idToken, cookiesToSet, errorResponse, tenantRecord } = await getAuthenticatedApiContext()
   if (!idToken) {
-    return { error: errorResponse, cookiesToSet, tenantId: "" }
+    return { error: errorResponse, cookiesToSet, plan: "free" as PlanKey, tenantId: "" }
   }
 
   const tenantId = getTenantIdFromToken(idToken)
   if (!tenantId) {
-    return { error: NextResponse.json({ error: "missing_tenant" }, { status: 403 }), cookiesToSet, tenantId: "" }
+    return { error: NextResponse.json({ error: "missing_tenant" }, { status: 403 }), cookiesToSet, plan: "free" as PlanKey, tenantId: "" }
   }
 
-  return { error: null, cookiesToSet, tenantId }
+  return { error: null, cookiesToSet, plan: normalizePlanKey(tenantRecord?.plan), tenantId }
 }
 
 export async function GET(_request: Request, { params }: { params: Promise<{ reportId: string }> }) {
-  const { error, cookiesToSet, tenantId } = await getTenantContext()
+  const { error, cookiesToSet, plan, tenantId } = await getTenantContext()
   if (error) return withCookies(error, cookiesToSet)
 
   const tableName = process.env.SAVED_REPORTS_TABLE || ""
@@ -130,6 +129,10 @@ export async function GET(_request: Request, { params }: { params: Promise<{ rep
   }
 
   const parsed = unmarshall(result.Item) as Record<string, unknown>
+  const canRead = plan === "enterprise" || isWithinReportHistory(parsed.createdAt, plan)
+  if (!canRead) {
+    return withCookies(NextResponse.json({ error: "report_history_restricted" }, { status: 403 }), cookiesToSet)
+  }
   return withCookies(
     NextResponse.json({
       id: parsed.id,

@@ -15,6 +15,8 @@ import { SourceOpsHealthSection } from "@/components/data-input-page/source-ops-
 import { ImportSummarySection } from "@/components/data-input-page/import-summary-section"
 import { RecentSourceActivitySection } from "@/components/data-input-page/recent-source-activity-section"
 import { ForecastRunStatusSection } from "@/components/data-input-page/forecast-run-status-section"
+import { ForecastUsagePreflight } from "@/components/data-input-page/forecast-usage-preflight"
+import { ActiveForecastRunsPanel } from "@/components/data-input-page/active-forecast-runs-panel"
 import { useDataInputController, type ForecastRunAssumptionsPrompt } from "@/components/data-input-page/use-data-input-controller"
 import { FieldConfigurationSection } from "@/components/data-input-page/field-configuration-section"
 import { Button } from "@/components/ui/button"
@@ -139,6 +141,8 @@ export const DataInputPage = () => {
                   handleFileUpload={vm.handleFileUpload}
                   handleFileDrop={vm.handleFileDrop}
                   uploadedFile={vm.uploadedFile}
+                  accountingExportImport={vm.accountingExportImport}
+                  updateAccountingExportOptions={vm.updateAccountingExportOptions}
                   isProcessing={vm.isProcessing}
                   uploadProgress={vm.uploadProgress}
                 />
@@ -159,6 +163,10 @@ export const DataInputPage = () => {
 
         <FieldConfigurationSection
           uploadedColumns={vm.uploadedColumns}
+          mappingSourceLabel={vm.columnMappingSource}
+          dateColumnName={vm.dateColumnName}
+          dateColumnOptions={vm.dateColumnOptions}
+          onDateColumnChange={vm.selectDateColumn}
           dateFormat={vm.dateFormat}
           setDateFormat={vm.setDateFormat}
           skuColumnName={vm.skuColumnName}
@@ -169,6 +177,13 @@ export const DataInputPage = () => {
           setTargetVariable={vm.setTargetVariable}
           onHandColumnName={vm.onHandColumnName}
           setOnHandColumnName={vm.setOnHandColumnName}
+          inventorySnapshotColumns={vm.inventoryUploadedColumns}
+          inventorySkuColumnName={vm.inventorySkuColumnName}
+          setInventorySkuColumnName={vm.setInventorySkuColumnName}
+          inventoryStoreColumnName={vm.inventoryStoreColumnName}
+          setInventoryStoreColumnName={vm.setInventoryStoreColumnName}
+          inventoryOnHandColumnName={vm.inventoryOnHandColumnName}
+          setInventoryOnHandColumnName={vm.setInventoryOnHandColumnName}
           priceColumnName={vm.priceColumnName}
           setPriceColumnName={vm.setPriceColumnName}
           holidayColumnName={vm.holidayColumnName}
@@ -177,6 +192,8 @@ export const DataInputPage = () => {
           setPromotionColumnName={vm.setPromotionColumnName}
           openStatusColumnName={vm.openStatusColumnName}
           setOpenStatusColumnName={vm.setOpenStatusColumnName}
+          portfolioUpdateMode={vm.portfolioUpdateMode}
+          setPortfolioUpdateMode={vm.setPortfolioUpdateMode}
         />
 
         <details
@@ -232,25 +249,51 @@ export const DataInputPage = () => {
           </div>
         </details>
 
-        {vm.runStatus && <ForecastRunStatusSection runStatus={vm.runStatus} />}
+        {vm.runStatus && !vm.recentRuns.some(
+          (run) => run.runId === vm.runStatus?.runId && ["QUEUED", "DISPATCHING", "RUNNING"].includes(String(run.status || "").toUpperCase())
+        ) && <ForecastRunStatusSection runStatus={vm.runStatus} />}
 
-        <div id="assistant-run-forecast" className={highlightClass("assistant-run-forecast")}>
+        {vm.isSubmittingForecast && !vm.runStatus?.runId && (
+          <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900" role="status">
+            Uploading and submitting this forecast. Keep this page open until a run ID appears; after that, processing continues safely on the server.
+          </div>
+        )}
+
+        <ActiveForecastRunsPanel
+          runs={vm.recentRuns}
+          isLoading={vm.isRecentRunsLoading}
+          canCancel={vm.canCancelStaleRuns}
+          cancellingRunId={vm.cancellingRunId}
+          actionMessage={vm.runActionMessage}
+          onCancel={vm.cancelStaleRun}
+        />
+
+        <div id="assistant-run-forecast" className={`space-y-4 ${highlightClass("assistant-run-forecast")}`}>
           <DataInputActionsRow
             canManageSources={vm.canManageSources}
             isImportRunning={vm.importSummary.status === "running"}
             canRunImportNow={Boolean(vm.activeSource && vm.connectionState === "connected" && vm.canManageSources)}
             isProcessing={vm.isProcessing}
             hasUploadedFile={Boolean(vm.uploadedFile || vm.activeSource?.latestImport)}
+            forecastQuotaExceeded={vm.forecastQuotaExceeded}
             startForecastButtonId="assistant-start-forecast-button"
             onRunDueImports={vm.runDueImports}
             onRunImportNow={vm.runImportNow}
             onStartForecasting={handleStartForecast}
           />
+          <ForecastUsagePreflight
+            usage={vm.forecastUsage}
+            pendingSkuRuns={vm.pendingSkuRuns}
+            hasForecastSource={Boolean(vm.uploadedFile || vm.activeSource?.latestImport)}
+            isLoading={vm.isForecastUsageLoading}
+            quotaExceeded={vm.forecastQuotaExceeded}
+            onRefresh={vm.refreshForecastUsage}
+          />
         </div>
 
         {vm.healthSummary && <SourceOpsHealthSection summary={vm.healthSummary} providers={vm.healthProviders} />}
 
-        <DataQualityIndicator uploadedFile={vm.uploadedFile} isProcessing={vm.isProcessing} />
+        <DataQualityIndicator uploadedFile={vm.uploadedFile} isProcessing={vm.isProcessing} dateFormat={vm.dateFormat} />
         <ImportSummarySection summary={vm.importSummary} />
         <RecentSourceActivitySection auditEvents={vm.auditEvents} />
       </div>

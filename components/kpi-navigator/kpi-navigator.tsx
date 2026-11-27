@@ -2,6 +2,7 @@
 
 import Link from "next/link"
 import { useCallback, useEffect, useMemo, useState } from "react"
+import { usePathname, useRouter, useSearchParams } from "next/navigation"
 import { CircleHelp, Download, RefreshCw } from "lucide-react"
 import { CartesianGrid, Line, LineChart, ResponsiveContainer, XAxis, YAxis } from "recharts"
 import { Button } from "@/components/ui/button"
@@ -22,6 +23,9 @@ import {
     normalizeFrequency,
 } from "@/lib/forecast-aggregation"
 import { buildForecastSeriesKey, getForecastMetadata } from "@/lib/forecast-metadata"
+import { resolveWmape } from "@/lib/forecast-metrics"
+import { ForecastRunSelector } from "@/components/forecasts/forecast-run-selector"
+import { buildRunScopedUrl, fetchForecastRuns, selectDefaultForecastRun, type ForecastRunOption } from "@/lib/forecast-runs"
 
 type SkuMetadata = {
     sku?: string
@@ -40,6 +44,7 @@ type ForecastItem = {
     periods: string[]
     demand?: Record<string, number | null>
     forecastBaseline?: Record<string, number | null>
+    forecastAdjustment?: Record<string, number | null>
 }
 
 type ForecastValuesPayload = {
@@ -51,15 +56,28 @@ const normalizeForecastItem = (item: ForecastItem): ForecastItem => {
     const mappedPeriods = [
         ...Object.keys(item.demand ?? {}),
         ...Object.keys(item.forecastBaseline ?? {}),
+        ...Object.keys(item.forecastAdjustment ?? {}),
     ]
     const periods = Array.from(new Set([...(item.periods ?? []), ...mappedPeriods])).sort()
     return { ...item, periods }
 }
 
+const buildPlannedForecastMap = (item: ForecastItem) =>
+    (item.periods ?? []).reduce<Record<string, number | null>>((acc, period) => {
+        const baseline = Number(item.forecastBaseline?.[period])
+        if (!Number.isFinite(baseline)) {
+            acc[period] = null
+            return acc
+        }
+        const adjustment = Number(item.forecastAdjustment?.[period] ?? 0)
+        acc[period] = Math.max(0, baseline + (Number.isFinite(adjustment) ? adjustment : 0))
+        return acc
+    }, {})
+
 type ValidationMetrics = {
     mae?: number
     rmse?: number
-    smape?: number
+    wmape?: number
 }
 
 type ValidationPerSeries = {
@@ -94,17 +112,17 @@ type ReplenishmentSignalItem = {
     sku?: string
     store?: string
     risk?: string
-    daysOfCover?: number
+    daysOfCover?: number | null
     horizonDemand?: number
     predictedStockoutDate?: string | null
     recommendedReorderQty?: number
     reorderByDate?: string | null
 }
 
-type ValidationMetricKey = "smape" | "mae" | "rmse"
+type ValidationMetricKey = "wmape" | "mae" | "rmse"
 type PeriodMetricKey = "demand" | "forecast"
 type ExceptionPreset = "all" | "a-class" | "low-accuracy" | "high-risk" | "stockout" | "low-confidence"
-type ValidationSortKey = "smape" | "mae" | "rmse" | "demand" | "cover"
+type ValidationSortKey = "wmape" | "mae" | "rmse" | "demand" | "cover"
 
 type ValidationRow = {
     seriesKey: string
@@ -114,12 +132,12 @@ type ValidationRow = {
     skuDesc: string
     abcClass: string
     method: string
-    smape: number
+    wmape: number
     mae: number
     rmse: number
     windows: number
     risk: string
-    daysOfCover: number
+    daysOfCover: number | null
     horizonDemand: number
     predictedStockoutDate: string | null
     recommendedReorderQty: number
@@ -162,8 +180,8 @@ const formatDateLabel = (value?: string | null) => {
 
 const getAction = (row: ValidationRow) => {
     if (row.risk === "Critical") return "Replenish immediately"
-    if (row.risk === "High" && row.smape >= 25) return "Replenish and review override"
-    if (row.smape >= 30) return "Review forecast override"
+    if (row.risk === "High" && row.wmape >= 25) return "Replenish and review override"
+    if (row.wmape >= 30) return "Review forecast override"
     if (row.risk === "High" || row.risk === "Medium") return "Monitor replenishment risk"
     return "Monitor only"
 }
@@ -191,12 +209,16 @@ const MetricHelp = ({ formula }: { formula: string }) => (
 const buildValidationRows = (
     metadata: Record<string, SkuMetadata>,
     reportSummary: ReportSummaryPayload | null,
-    replenishmentSignals: ReplenishmentSignalItem[]
+    replenishmentSignals: ReplenishmentSignalItem[],
+    forecastItems: ForecastItem[]
 ) => {
     const replenishmentBySeries = new Map<string, ReplenishmentSignalItem>()
     replenishmentSignals.forEach((item) => {
         replenishmentBySeries.set(buildForecastSeriesKey(item.sku, item.store), item)
     })
+    const forecastBySeries = new Map(
+        forecastItems.map((item) => [buildForecastSeriesKey(item.sku, item.store), item])
+    )
 
     const perSeries = reportSummary?.validation?.selectedModel?.perSeries ?? []
     return perSeries.map((item) => {
@@ -209,6 +231,7 @@ const buildValidationRows = (
         const meta = getForecastMetadata(metadata, sku, store)
         const seriesKey = item.seriesKey || buildForecastSeriesKey(sku, store)
         const replenishment = replenishmentBySeries.get(seriesKey)
+        const forecastItem = forecastBySeries.get(seriesKey)
         const row: ValidationRow = {
             seriesKey,
             sku,
@@ -222,12 +245,14 @@ const buildValidationRows = (
                 item.plannedMethod ??
                 reportSummary?.validation?.selectedModel?.model ??
                 "-",
-            smape: toFiniteNumber(item.metrics?.smape, 0),
+            wmape: toFiniteNumber(resolveWmape(item.metrics?.wmape, forecastItem ? [forecastItem] : undefined), 0),
             mae: toFiniteNumber(item.metrics?.mae, 0),
             rmse: toFiniteNumber(item.metrics?.rmse, 0),
             windows: toFiniteNumber(item.windows, 0),
             risk: replenishment?.risk ?? "Healthy",
-            daysOfCover: toFiniteNumber(replenishment?.daysOfCover, 0),
+            daysOfCover: typeof replenishment?.daysOfCover === "number" && Number.isFinite(replenishment.daysOfCover)
+                ? replenishment.daysOfCover
+                : null,
             horizonDemand: toFiniteNumber(replenishment?.horizonDemand, 0),
             predictedStockoutDate: replenishment?.predictedStockoutDate ?? null,
             recommendedReorderQty: toFiniteNumber(replenishment?.recommendedReorderQty, 0),
@@ -239,15 +264,21 @@ const buildValidationRows = (
 }
 
 export const KpiNavigator = () => {
+    const pathname = usePathname()
+    const router = useRouter()
+    const searchParams = useSearchParams()
+    const requestedRunId = searchParams.get("runId")?.trim() ?? ""
     const [metadata, setMetadata] = useState<Record<string, SkuMetadata>>({})
     const [payload, setPayload] = useState<ForecastValuesPayload>({ items: [] })
     const [reportSummary, setReportSummary] = useState<ReportSummaryPayload | null>(null)
     const [replenishmentSignals, setReplenishmentSignals] = useState<ReplenishmentSignalItem[]>([])
+    const [runs, setRuns] = useState<ForecastRunOption[]>([])
+    const [selectedRunId, setSelectedRunId] = useState(requestedRunId)
     const [activeView, setActiveView] = useState<"validation" | "period">("validation")
     const [storeFilter, setStoreFilter] = useState("all")
     const [selectedSeriesKey, setSelectedSeriesKey] = useState("")
-    const [validationMetric, setValidationMetric] = useState<ValidationMetricKey>("smape")
-    const [validationSort, setValidationSort] = useState<ValidationSortKey>("smape")
+    const [validationMetric, setValidationMetric] = useState<ValidationMetricKey>("wmape")
+    const [validationSort, setValidationSort] = useState<ValidationSortKey>("wmape")
     const [exceptionPreset, setExceptionPreset] = useState<ExceptionPreset>("all")
     const [periodMetric, setPeriodMetric] = useState<PeriodMetricKey>("forecast")
     const [aggregationType, setAggregationType] = useState<AggregationLabel>("Monthly")
@@ -258,11 +289,12 @@ export const KpiNavigator = () => {
         setIsLoading(true)
         setError(null)
         try {
-            const [metaRes, valuesRes, reportRes, replenishmentRes] = await Promise.all([
-                fetch("/api/get-skus-metadata", { cache: "no-store" }),
-                fetch("/api/get-merged-sku-forecast-values", { cache: "no-store" }),
-                fetch("/api/get-report-summary", { cache: "no-store" }),
-                fetch("/api/get-replenishment-signals", { cache: "no-store" }),
+            const [metaRes, valuesRes, reportRes, replenishmentRes, nextRuns] = await Promise.all([
+                fetch(buildRunScopedUrl("/api/get-skus-metadata", selectedRunId), { cache: "no-store" }),
+                fetch(buildRunScopedUrl("/api/get-merged-sku-forecast-values", selectedRunId), { cache: "no-store" }),
+                fetch(buildRunScopedUrl("/api/get-report-summary", selectedRunId), { cache: "no-store" }),
+                fetch(buildRunScopedUrl("/api/get-replenishment-signals?horizon=30", selectedRunId), { cache: "no-store" }),
+                fetchForecastRuns(50),
             ])
 
             if (!metaRes.ok || !valuesRes.ok || !reportRes.ok || !replenishmentRes.ok) {
@@ -284,6 +316,11 @@ export const KpiNavigator = () => {
             setPayload({ ...parsedValues, items })
             setReportSummary(parsedReport ?? null)
             setReplenishmentSignals(parsedReplenishment?.items ?? [])
+            setRuns(nextRuns)
+            if (!selectedRunId) {
+                const defaultRun = selectDefaultForecastRun(nextRuns)
+                if (defaultRun?.runId) setSelectedRunId(defaultRun.runId)
+            }
             setSelectedSeriesKey((prev) => {
                 if (items.length === 0) return ""
                 if (items.some((item) => buildForecastSeriesKey(item.sku, item.store) === prev)) return prev
@@ -299,16 +336,26 @@ export const KpiNavigator = () => {
         } finally {
             setIsLoading(false)
         }
-    }, [])
+    }, [selectedRunId])
 
     useEffect(() => {
         loadData()
     }, [loadData])
 
+    useEffect(() => {
+        const params = new URLSearchParams(searchParams.toString())
+        if (selectedRunId) params.set("runId", selectedRunId)
+        else params.delete("runId")
+        const nextQuery = params.toString()
+        if (nextQuery !== searchParams.toString()) {
+            router.replace(nextQuery ? `${pathname}?${nextQuery}` : pathname, { scroll: false })
+        }
+    }, [pathname, router, searchParams, selectedRunId])
+
     const items = useMemo(() => payload.items ?? [], [payload.items])
     const validationRows = useMemo(
-        () => buildValidationRows(metadata, reportSummary, replenishmentSignals),
-        [metadata, reportSummary, replenishmentSignals]
+        () => buildValidationRows(metadata, reportSummary, replenishmentSignals, items),
+        [items, metadata, reportSummary, replenishmentSignals]
     )
 
     const stores = useMemo(() => {
@@ -330,17 +377,20 @@ export const KpiNavigator = () => {
         const presetRows = rows.filter((row) => {
             if (exceptionPreset === "all") return true
             if (exceptionPreset === "a-class") return row.abcClass === "A"
-            if (exceptionPreset === "low-accuracy") return row.smape >= 20
+            if (exceptionPreset === "low-accuracy") return row.wmape >= 20
             if (exceptionPreset === "high-risk") return row.risk === "High" || row.risk === "Critical"
             if (exceptionPreset === "stockout") return hasStockoutSoon(row.predictedStockoutDate)
             if (exceptionPreset === "low-confidence") return row.windows <= 1
             return true
         })
         const sorted = [...presetRows].sort((a, b) => {
-            if (validationSort === "smape") return b.smape - a.smape
+            if (validationSort === "wmape") return b.wmape - a.wmape
             if (validationSort === "mae") return b.mae - a.mae
             if (validationSort === "rmse") return b.rmse - a.rmse
             if (validationSort === "demand") return b.horizonDemand - a.horizonDemand
+            if (a.daysOfCover === null && b.daysOfCover === null) return 0
+            if (a.daysOfCover === null) return 1
+            if (b.daysOfCover === null) return -1
             return a.daysOfCover - b.daysOfCover
         })
         return sorted
@@ -393,7 +443,7 @@ export const KpiNavigator = () => {
             const itemBase = normalizeFrequency(item.frequency || payload.frequency || "monthly")
             const buckets = buildAggregationBuckets(item.periods ?? [], itemBase, targetFrequency)
             const demandMap = aggregateValueMap(item.demand, item.periods ?? [], buckets)
-            const forecastMap = aggregateValueMap(item.forecastBaseline, item.periods ?? [], buckets)
+            const forecastMap = aggregateValueMap(buildPlannedForecastMap(item), item.periods ?? [], buckets)
             const values = periods.map((period) =>
                 periodMetric === "demand" ? toFiniteNumber(demandMap[period], 0) : toFiniteNumber(forecastMap[period], 0)
             )
@@ -417,7 +467,7 @@ export const KpiNavigator = () => {
             const trendPeriods = buildAggregationBuckets(selectedItem.periods ?? [], baseFrequency, frequency).periods
             const buckets = buildAggregationBuckets(selectedItem.periods ?? [], baseFrequency, frequency)
             const demandMap = aggregateValueMap(selectedItem.demand, selectedItem.periods ?? [], buckets)
-            const forecastMap = aggregateValueMap(selectedItem.forecastBaseline, selectedItem.periods ?? [], buckets)
+            const forecastMap = aggregateValueMap(buildPlannedForecastMap(selectedItem), selectedItem.periods ?? [], buckets)
             return trendPeriods.map((period) => ({
                 period: formatPeriodByFrequency(period, frequency),
                 value:
@@ -437,18 +487,18 @@ export const KpiNavigator = () => {
     const exportCsv = () => {
         if (activeView === "validation") {
             if (filteredValidationRows.length === 0) return
-            const headers = ["SKU", "Store", "ABC", "Method", "sMAPE", "MAE", "RMSE", "Windows", "Risk", "Days Of Cover", "Action"]
+            const headers = ["SKU", "Store", "ABC", "Method", "wMAPE", "MAE", "RMSE", "Windows", "Risk", "Days Of Cover", "Action"]
             const rows = filteredValidationRows.map((row) => [
                 row.sku,
                 row.store,
                 row.abcClass,
                 row.method,
-                row.smape.toFixed(2),
+                row.wmape.toFixed(2),
                 row.mae.toFixed(2),
                 row.rmse.toFixed(2),
                 row.windows.toFixed(0),
                 row.risk,
-                row.daysOfCover.toFixed(1),
+                row.daysOfCover === null ? "" : row.daysOfCover.toFixed(1),
                 row.action,
             ])
             const csv = [headers.join(","), ...rows.map((row) => row.join(","))].join("\n")
@@ -497,9 +547,12 @@ export const KpiNavigator = () => {
     return (
         <div className="min-h-screen bg-background">
             <div className="container mx-auto max-w-[2000px] space-y-5 p-5 min-w-0">
-                <div>
-                    <h1 className="mb-2 text-3xl font-bold text-foreground">KPI Explorer</h1>
-                    <p className="text-muted-foreground">Switch between validation diagnostics and period-level demand or forecast exploration.</p>
+                <div className="flex flex-col gap-3 xl:flex-row xl:items-end xl:justify-between">
+                    <div>
+                        <h1 className="mb-2 text-3xl font-bold text-foreground">KPI Explorer</h1>
+                        <p className="text-muted-foreground">Switch between validation diagnostics and period-level demand or planned-forecast exploration for the selected run.</p>
+                    </div>
+                    <ForecastRunSelector runs={runs} value={selectedRunId} onValueChange={setSelectedRunId} />
                 </div>
 
                 <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3">
@@ -529,8 +582,8 @@ export const KpiNavigator = () => {
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                    <Badge variant="outline">Validation view uses latest-run series summaries</Badge>
-                    <Badge variant="outline">Period view uses aggregated direct Demand and Forecast values</Badge>
+                    <Badge variant="outline">Validation view uses selected-run series summaries</Badge>
+                    <Badge variant="outline">Period view uses Demand and adjustment-aware Planned Forecast values</Badge>
                     <Badge variant="outline">SKU-location is the primary key</Badge>
                 </div>
 
@@ -557,7 +610,7 @@ export const KpiNavigator = () => {
                                     <SelectContent>
                                         <SelectItem value="all">All items</SelectItem>
                                         <SelectItem value="a-class">A-class only</SelectItem>
-                                        <SelectItem value="low-accuracy">Low accuracy</SelectItem>
+                                        <SelectItem value="low-accuracy">High wMAPE</SelectItem>
                                         <SelectItem value="high-risk">High replenishment risk</SelectItem>
                                         <SelectItem value="stockout">Stockout soon</SelectItem>
                                         <SelectItem value="low-confidence">Low confidence</SelectItem>
@@ -566,7 +619,7 @@ export const KpiNavigator = () => {
                                 <Select value={validationSort} onValueChange={(value) => setValidationSort(value as ValidationSortKey)}>
                                     <SelectTrigger className="w-[200px]"><SelectValue placeholder="Sort by" /></SelectTrigger>
                                     <SelectContent>
-                                        <SelectItem value="smape">Sort by sMAPE</SelectItem>
+                                        <SelectItem value="wmape">Sort by wMAPE</SelectItem>
                                         <SelectItem value="mae">Sort by MAE</SelectItem>
                                         <SelectItem value="rmse">Sort by RMSE</SelectItem>
                                         <SelectItem value="demand">Sort by demand exposure</SelectItem>
@@ -576,7 +629,7 @@ export const KpiNavigator = () => {
                                 <Select value={validationMetric} onValueChange={(value) => setValidationMetric(value as ValidationMetricKey)}>
                                     <SelectTrigger className="w-[180px]"><SelectValue placeholder="Metric" /></SelectTrigger>
                                     <SelectContent>
-                                        <SelectItem value="smape">sMAPE (%)</SelectItem>
+                                        <SelectItem value="wmape">wMAPE (%)</SelectItem>
                                         <SelectItem value="mae">MAE</SelectItem>
                                         <SelectItem value="rmse">RMSE</SelectItem>
                                     </SelectContent>
@@ -589,7 +642,7 @@ export const KpiNavigator = () => {
                                     <div className="p-6 pb-3">
                                         <h2 className="inline-flex items-center gap-2 text-lg font-semibold">
                                             Validation Exceptions
-                                            <MetricHelp formula={validationMetric === "smape" ? "sMAPE = mean(2 * |Forecast - Demand| / (|Forecast| + |Demand|)) * 100" : validationMetric === "mae" ? "MAE = mean(|Forecast - Demand|)" : "RMSE = sqrt(mean((Forecast - Demand)^2))"} />
+                                            <MetricHelp formula={validationMetric === "wmape" ? "wMAPE = sum(|Forecast - Demand|) / sum(|Demand|) * 100" : validationMetric === "mae" ? "MAE = mean(|Forecast - Demand|)" : "RMSE = sqrt(mean((Forecast - Demand)^2))"} />
                                         </h2>
                                     </div>
                                     <div className="overflow-auto px-6 pb-6">
@@ -599,7 +652,7 @@ export const KpiNavigator = () => {
                                                     <TableHead>SKU-Location</TableHead>
                                                     <TableHead>ABC</TableHead>
                                                     <TableHead>Method</TableHead>
-                                                    <TableHead className="text-right">sMAPE</TableHead>
+                                                    <TableHead className="text-right">wMAPE</TableHead>
                                                     <TableHead className="text-right">MAE</TableHead>
                                                     <TableHead className="text-right">RMSE</TableHead>
                                                     <TableHead className="text-right">Windows</TableHead>
@@ -617,7 +670,7 @@ export const KpiNavigator = () => {
                                                         <TableCell className="font-medium">{row.skuLabel}</TableCell>
                                                         <TableCell>{row.abcClass}</TableCell>
                                                         <TableCell>{row.method}</TableCell>
-                                                        <TableCell className="text-right">{row.smape.toFixed(2)}%</TableCell>
+                                                        <TableCell className="text-right">{row.wmape.toFixed(2)}%</TableCell>
                                                         <TableCell className="text-right">{row.mae.toFixed(2)}</TableCell>
                                                         <TableCell className="text-right">{row.rmse.toFixed(2)}</TableCell>
                                                         <TableCell className="text-right">{row.windows.toFixed(0)}</TableCell>
@@ -640,8 +693,8 @@ export const KpiNavigator = () => {
                                         </div>
                                         <div className="grid grid-cols-2 gap-3">
                                             <div>
-                                                <p className="text-muted-foreground">sMAPE</p>
-                                                <p className="font-medium">{selectedValidationRow ? `${selectedValidationRow.smape.toFixed(2)}%` : "--"}</p>
+                                                <p className="text-muted-foreground">wMAPE</p>
+                                                <p className="font-medium">{selectedValidationRow ? `${selectedValidationRow.wmape.toFixed(2)}%` : "--"}</p>
                                             </div>
                                             <div>
                                                 <p className="text-muted-foreground">Windows</p>
@@ -661,7 +714,7 @@ export const KpiNavigator = () => {
                                             </div>
                                             <div>
                                                 <p className="text-muted-foreground">Days of cover</p>
-                                                <p className="font-medium">{selectedValidationRow?.daysOfCover.toFixed(1) ?? "--"}</p>
+                                                <p className="font-medium">{selectedValidationRow?.daysOfCover === null || selectedValidationRow?.daysOfCover === undefined ? "--" : selectedValidationRow.daysOfCover.toFixed(1)}</p>
                                             </div>
                                         </div>
                                         <div>
@@ -679,7 +732,7 @@ export const KpiNavigator = () => {
                                         <div className="flex flex-wrap gap-2 pt-2">
                                             {selectedValidationRow ? (
                                                 <Button variant="outline" size="sm" asChild>
-                                                    <Link href={`/forecasts/forecast-editor?sku=${encodeURIComponent(selectedValidationRow.sku)}&store=${encodeURIComponent(selectedValidationRow.store)}`}>
+                                                    <Link href={`/forecasts/forecast-editor?sku=${encodeURIComponent(selectedValidationRow.sku)}&store=${encodeURIComponent(selectedValidationRow.store)}&runId=${encodeURIComponent(selectedRunId)}`}>
                                                         Open Editor
                                                     </Link>
                                                 </Button>
@@ -768,7 +821,7 @@ export const KpiNavigator = () => {
                                             <p className="text-muted-foreground">Validation snapshot</p>
                                             <p className="font-medium">
                                                 {selectedValidationRow
-                                                    ? `sMAPE ${selectedValidationRow.smape.toFixed(2)}%, ${selectedValidationRow.risk} risk`
+                                                    ? `wMAPE ${selectedValidationRow.wmape.toFixed(2)}%, ${selectedValidationRow.risk} risk`
                                                     : "--"}
                                             </p>
                                         </div>

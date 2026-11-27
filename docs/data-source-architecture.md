@@ -43,6 +43,10 @@ This path:
 
 Optional fields such as `on_hand`, `price`, `holiday`, `promotion`, and open-status can be mapped from the uploaded file.
 
+The same upload accepts Xero and MYOB sales exports. `lib/accounting-exports.ts` detects a Xero `Invoices.csv` export or a MYOB AccountRight Item Sales `.txt` export by its header row and converts it in the browser into the canonical `date,sku,[store],quantity,price` CSV (daily totals per item, credit notes and returns netted, drafts/voids and lines without an item code dropped, duplicate invoices across files counted once). The converted file then follows the normal CSV path, so no backend change is involved. Raw exports may be up to 50MB; the converted CSV is still held to the 10MB upload limit. Each series gets a zero row on the export's last date so the forecaster's gap-filling covers the weeks after an item's last sale. Users can choose the store field (Xero tracking category or MYOB Location ID/Job/Category) and opt in to using line descriptions as SKUs; the controller re-runs the conversion when they do. Export columns apply to that upload only: the controller keeps the previous column mapping and saves that to tenant settings instead.
+
+For standard CSVs, the Date column picker lets users choose the date column; the client renames it to `date` (the column the orchestrator and R runtime read) before upload.
+
 ### 2. Separate inventory snapshot upload
 
 Handled in:

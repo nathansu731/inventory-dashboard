@@ -47,7 +47,7 @@ export const UsersPage = () => {
   const [currentUserRole, setCurrentUserRole] = useState<UserRole>("admin")
   const [seatLimit, setSeatLimit] = useState<number | null>(null)
   const [seatsUsed, setSeatsUsed] = useState(0)
-  const [planName, setPlanName] = useState("Launch")
+  const [planName, setPlanName] = useState("Free")
 
   const [showAddDialog, setShowAddDialog] = useState(false)
   const [showEditDialog, setShowEditDialog] = useState(false)
@@ -73,8 +73,8 @@ export const UsersPage = () => {
       const payload = (await res.json()) as UsersPayload
       setUsers(Array.isArray(payload.items) ? payload.items : [])
       setCurrentUserRole(payload.currentUserRole === "manager" ? "manager" : "admin")
-      const rawPlan = String(payload.summary?.plan || "launch").toLowerCase()
-      setPlanName(rawPlan === "enterprise" ? "Enterprise" : rawPlan === "professional" ? "Professional" : "Launch")
+      const rawPlan = String(payload.summary?.plan || "free").toLowerCase()
+      setPlanName(rawPlan === "enterprise" ? "Enterprise" : rawPlan === "professional" ? "Professional" : rawPlan === "launch" ? "Launch" : "Free")
       setSeatLimit(typeof payload.summary?.seatLimit === "number" ? payload.summary.seatLimit : null)
       setSeatsUsed(typeof payload.summary?.seatsUsed === "number" ? payload.summary.seatsUsed : 0)
     } catch (err) {
@@ -236,23 +236,23 @@ export const UsersPage = () => {
           </div>
         )}
 
-        {typeof seatLimit === "number" && (
+        {(typeof seatLimit === "number" || planName === "Enterprise") && (
           <Card className={inviteBlockedBySeats ? "border-amber-200 bg-amber-50/70 py-0" : "py-0"}>
             <CardContent className="p-4 text-sm flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
               <div>
-                <span className="font-medium">{planName} plan seats:</span> {seatsUsed}/{seatLimit}
+                <span className="font-medium">{planName} plan seats:</span> {seatsUsed}/{seatLimit ?? "Unlimited"}
                 {inviteBlockedBySeats ? " (limit reached)" : ""}
               </div>
               {inviteBlockedBySeats && !isManager && (
                 <Button asChild size="sm" className="w-full sm:w-auto">
                   <Link
                     href={
-                      planName === "Launch"
-                        ? "/account-and-subscription?upgrade=professional&step=payment"
+                      planName === "Free" || planName === "Launch"
+                        ? `/account-and-subscription?upgrade=${planName === "Free" ? "launch" : "professional"}&step=plan-details`
                         : "/account-and-subscription?upgrade=enterprise&step=plan-details"
                     }
                   >
-                    {planName === "Launch" ? "Upgrade to Professional" : "Upgrade to Enterprise"}
+                    {planName === "Free" ? "Upgrade to Launch" : planName === "Launch" ? "Upgrade to Professional" : "Upgrade to Enterprise"}
                   </Link>
                 </Button>
               )}

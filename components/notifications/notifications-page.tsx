@@ -33,6 +33,19 @@ type NotificationRecord = {
         syncMode?: string
         selectedTables?: string[]
         message?: string
+        type?: string
+        scenarioLabel?: string
+        parentRunId?: string
+        scenario?: {
+            type?: string
+            sku?: string
+            store?: string
+            baselineQuantity?: number
+            scenarioQuantity?: number
+            baselineRevenue?: number
+            scenarioRevenue?: number
+            priceElasticityEstimated?: boolean
+        } | null
         runConfig?: Record<string, unknown>
         validation?: Record<string, unknown>
     } | null
@@ -77,6 +90,8 @@ export const NotificationsPage = () => {
                 ? "completed"
                 : status === "FAILED"
                     ? "failed"
+                    : status === "CANCELLED"
+                        ? "cancelled"
                     : status === "RUNNING"
                         ? "in-progress"
                         : "pending"
@@ -84,6 +99,10 @@ export const NotificationsPage = () => {
         const summary = parseRunSummary(run.summary) || {}
         const sourceType = asString(summary.sourceType)
         const isConnectorNotification = sourceType === "connector"
+        const scenarioSummary = summary.scenario && typeof summary.scenario === "object"
+            ? summary.scenario as Record<string, unknown>
+            : null
+        const isScenarioNotification = Boolean(scenarioSummary) || summary.type === "forecast_adjustments" || summary.type === "forecast_scenario"
         const failureReason = extractFailureReason(run.summary)
         const runConfig = (summary.runConfig && typeof summary.runConfig === "object" ? summary.runConfig : {}) as Record<string, unknown>
         const validation = (summary.validation && typeof summary.validation === "object" ? summary.validation : {}) as Record<string, unknown>
@@ -103,7 +122,7 @@ export const NotificationsPage = () => {
         const totalSeries = typeof summary.totalSeries === "number" ? summary.totalSeries : null
         const totalSkus = typeof summary.totalSkus === "number" ? summary.totalSkus : null
         const detectedFrequency = asString(runConfig.detectedFrequency) || asString(validation.frequency)
-        const smape = asNumber(selectedModelMetrics.smape)
+        const wmape = asNumber(selectedModelMetrics.wmape)
         const mae = asNumber(selectedModelMetrics.mae)
         const rmse = asNumber(selectedModelMetrics.rmse)
         const summaryText =
@@ -148,6 +167,13 @@ export const NotificationsPage = () => {
 
         const detailItems = [
             { label: "Run ID", value: run.runId },
+            ...(isScenarioNotification ? [{ label: "Run Type", value: "Scenario" }] : []),
+            ...(asString(summary.scenarioLabel) ? [{ label: "Scenario", value: asString(summary.scenarioLabel) || "" }] : []),
+            ...(asString(summary.parentRunId) ? [{ label: "Baseline Run", value: asString(summary.parentRunId) || "" }] : []),
+            ...(asString(scenarioSummary?.sku) ? [{ label: "SKU", value: asString(scenarioSummary?.sku) || "" }] : []),
+            ...(asString(scenarioSummary?.store) ? [{ label: "Store", value: asString(scenarioSummary?.store) || "" }] : []),
+            ...(asNumber(scenarioSummary?.scenarioQuantity) !== null ? [{ label: "Scenario Quantity", value: (asNumber(scenarioSummary?.scenarioQuantity) || 0).toLocaleString("en-US", { maximumFractionDigits: 2 }) }] : []),
+            ...(asNumber(scenarioSummary?.scenarioRevenue) !== null ? [{ label: "Scenario Revenue", value: (asNumber(scenarioSummary?.scenarioRevenue) || 0).toLocaleString("en-AU", { style: "currency", currency: "AUD", maximumFractionDigits: 0 }) }] : []),
             ...(executedModel ? [{ label: "Model", value: executedMode ? `${formatLabel(executedModel)} (${formatLabel(executedMode)})` : formatLabel(executedModel) }] : []),
             ...(detectedFrequency ? [{ label: "Frequency", value: formatLabel(detectedFrequency) }] : []),
             ...(resolvedTargetColumn || requestedTargetColumn
@@ -159,19 +185,22 @@ export const NotificationsPage = () => {
             ...(totalSkus !== null ? [{ label: "SKUs", value: String(totalSkus) }] : []),
             ...(totalSeries !== null ? [{ label: "Series", value: String(totalSeries) }] : []),
             ...(rows !== null ? [{ label: "Rows", value: rows.toLocaleString("en-US") }] : []),
-            ...(smape !== null ? [{ label: "Validation sMAPE", value: `${formatMetric(smape)}%` }] : []),
+            ...(wmape !== null ? [{ label: "Validation wMAPE", value: `${formatMetric(wmape)}%` }] : []),
             ...(mae !== null ? [{ label: "Validation MAE", value: formatMetric(mae) || "" }] : []),
             ...(rmse !== null ? [{ label: "Validation RMSE", value: formatMetric(rmse) || "" }] : []),
         ]
 
+        const runNoun = isScenarioNotification ? "Scenario run" : "Forecast job"
         const message =
             jobStatus === "completed"
-                ? `Forecast job completed for ${displayName}. ${summaryText}`
+                ? `${runNoun} completed for ${displayName}. ${summaryText}`
                 : jobStatus === "failed"
-                    ? `Forecast job failed for ${displayName}${failureReason ? `: ${failureReason}` : ". Please retry."}`
+                    ? `${runNoun} failed for ${displayName}${failureReason ? `: ${failureReason}` : ". Please retry."}`
+                    : jobStatus === "cancelled"
+                        ? `${runNoun} was cancelled for ${displayName}. Completed forecast data was not changed.`
                     : jobStatus === "in-progress"
-                        ? `Forecast job is running for ${displayName}.`
-                        : `Forecast job queued for ${displayName}.`
+                        ? `${runNoun} is running for ${displayName}.`
+                        : `${runNoun} queued for ${displayName}.`
 
         const timestamp = new Date(run.updatedAt || run.createdAt || Date.now())
 
@@ -180,12 +209,14 @@ export const NotificationsPage = () => {
             type: "job",
             title:
                 jobStatus === "completed"
-                    ? "Forecast Run Completed"
+                    ? isScenarioNotification ? "Scenario Run Completed" : "Forecast Run Completed"
                     : jobStatus === "failed"
-                        ? "Forecast Run Failed"
+                        ? isScenarioNotification ? "Scenario Run Failed" : "Forecast Run Failed"
+                        : jobStatus === "cancelled"
+                            ? isScenarioNotification ? "Scenario Run Cancelled" : "Forecast Run Cancelled"
                         : jobStatus === "in-progress"
-                            ? "Forecast Run In Progress"
-                            : "Forecast Run Queued",
+                            ? isScenarioNotification ? "Scenario Run In Progress" : "Forecast Run In Progress"
+                            : isScenarioNotification ? "Scenario Run Queued" : "Forecast Run Queued",
             message,
             timestamp,
             read: Boolean(run.read),
@@ -193,7 +224,7 @@ export const NotificationsPage = () => {
             priority: jobStatus === "failed" ? "high" : jobStatus === "in-progress" ? "medium" : "low",
             details:
                 jobStatus === "completed"
-                    ? `${summaryText}${smape !== null ? ` Validation sMAPE: ${formatMetric(smape)}%.` : ""}`
+                    ? `${summaryText}${wmape !== null ? ` Validation wMAPE: ${formatMetric(wmape)}%.` : ""}`
                     : `Run ID: ${run.runId}${failureReason ? `\nReason: ${failureReason}` : ""}`,
             detailItems,
             relatedUser: displayName,
@@ -349,6 +380,8 @@ export const NotificationsPage = () => {
                 return "bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-300"
             case "failed":
                 return "bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-300"
+            case "cancelled":
+                return "bg-gray-100 text-gray-800 dark:bg-gray-900 dark:text-gray-300"
             case "in-progress":
                 return "bg-blue-100 text-blue-800 dark:bg-blue-900 dark:text-blue-300"
             case "pending":

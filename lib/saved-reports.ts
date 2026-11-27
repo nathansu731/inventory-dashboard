@@ -11,8 +11,7 @@ export type SavedReportSnapshot = {
   doneCount: number
   failedCount: number
   scenarioCount?: number
-  averageSmape: number | null
-  averageAccuracy: number | null
+  averageWmape: number | null
   averageTotalSkus: number | null
   totalSeries?: number
   highErrorSeries?: number
@@ -71,8 +70,7 @@ const parseSnapshot = (value: unknown): SavedReportSnapshot | null => {
     doneCount,
     failedCount,
     scenarioCount: typeof input.scenarioCount === "number" && Number.isFinite(input.scenarioCount) ? Math.max(0, Math.floor(input.scenarioCount)) : 0,
-    averageSmape: parseNumber(input.averageSmape),
-    averageAccuracy: parseNumber(input.averageAccuracy),
+    averageWmape: parseNumber(input.averageWmape),
     averageTotalSkus: parseNumber(input.averageTotalSkus),
     totalSeries: typeof input.totalSeries === "number" && Number.isFinite(input.totalSeries) ? Math.max(0, Math.floor(input.totalSeries)) : 0,
     highErrorSeries: typeof input.highErrorSeries === "number" && Number.isFinite(input.highErrorSeries) ? Math.max(0, Math.floor(input.highErrorSeries)) : 0,

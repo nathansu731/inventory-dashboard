@@ -51,7 +51,7 @@ type ReplenishmentSignalItem = {
   horizonDemand?: number
   onHand?: number
   onHandSource?: "provided" | "estimated" | "unknown"
-  daysOfCover?: number
+  daysOfCover?: number | null
   predictedStockoutDate?: string | null
   reorderByDate?: string | null
   recommendedReorderQty?: number
@@ -79,12 +79,12 @@ type StockRiskRow = {
   seriesKey: string
   label: string
   onHand: number
-  daysOfCover: number
+  daysOfCover: number | null
   stockoutDate: string
   risk: "High" | "Medium" | "Low"
 }
 
-type ForecastAccuracyRow = {
+type ForecastQualityRow = {
   seriesKey: string
   label: string
   error: string
@@ -114,7 +114,7 @@ type SkuMetric = {
 }
 
 type ReportSummary = {
-  validation?: { selectedModel?: { metrics?: { smape?: number } } }
+  validation?: { selectedModel?: { metrics?: { wmape?: number } } }
 }
 
 const toDisplayDate = (value: string | null | undefined) => {
@@ -230,7 +230,7 @@ const mapSignalRows = (signalItems: ReplenishmentSignalItem[]): ReplenishmentRow
     horizonDemand: Number(item.horizonDemand ?? 0),
     estimatedOnHand: Number(item.onHand ?? 0),
     onHandSource: item.onHandSource || "unknown",
-    daysOfCover: Number(item.daysOfCover ?? 0),
+    daysOfCover: typeof item.daysOfCover === "number" && Number.isFinite(item.daysOfCover) ? item.daysOfCover : null,
     predictedStockoutDate: item.predictedStockoutDate ?? null,
     reorderByDate: item.reorderByDate ?? null,
     recommendedReorderQty: Number(item.recommendedReorderQty ?? 0),
@@ -307,13 +307,13 @@ export function OverviewInsights() {
       seriesKey: buildForecastSeriesKey(row.sku, row.store || "Unknown"),
       label: buildSeriesLabel(row.sku, row.store || "Unknown", hasMultiStore),
       onHand: Math.round(row.estimatedOnHand),
-      daysOfCover: Number(row.daysOfCover.toFixed(1)),
+      daysOfCover: row.daysOfCover === null ? null : Number(row.daysOfCover.toFixed(1)),
       stockoutDate: toDisplayDate(row.predictedStockoutDate),
       risk: normalizeRisk(row.risk),
     }))
   }, [replenishmentRows])
 
-  const forecastAccuracyData = useMemo<ForecastAccuracyRow[]>(() => {
+  const forecastQualityData = useMemo<ForecastQualityRow[]>(() => {
     const lastUpdated = generatedAt ? toDisplayDate(generatedAt) : toDisplayDate(new Date().toISOString())
     return [...skuMetrics]
       .sort((a, b) => (b.avgError ?? -1) - (a.avgError ?? -1))
@@ -322,7 +322,7 @@ export function OverviewInsights() {
         seriesKey: row.seriesKey,
         label: row.label,
         error: row.avgError === null
-          ? `sMAPE ${reportSummary?.validation?.selectedModel?.metrics?.smape?.toFixed(1) ?? "--"}%`
+          ? `wMAPE ${reportSummary?.validation?.selectedModel?.metrics?.wmape?.toFixed(1) ?? "--"}%`
           : `${row.avgError.toFixed(1)}%`,
         bias: row.avgBias === null ? "--" : `${row.avgBias >= 0 ? "+" : ""}${row.avgBias.toFixed(1)}%`,
         confidence: confidenceFromError(row.avgError),
@@ -362,7 +362,7 @@ export function OverviewInsights() {
       .map((m) => ({
         seriesKey: m.seriesKey,
         label: m.label,
-        issueType: "Low forecast accuracy",
+        issueType: "High forecast error",
         severity: "Moderate" as const,
         recommendation: "Review model selection, outliers, and demand adjustments for this SKU.",
       }))
@@ -373,7 +373,7 @@ export function OverviewInsights() {
   const hasAnyData =
     demandSnapshotData.length > 0 ||
     stockRiskData.length > 0 ||
-    forecastAccuracyData.length > 0 ||
+    forecastQualityData.length > 0 ||
     priorityActionData.length > 0
 
   if (loading) {
@@ -415,7 +415,7 @@ export function OverviewInsights() {
       <TabsList className="grid w-full grid-cols-2 gap-2 md:grid-cols-4">
         <TabsTrigger value="demand-snapshot">Demand Snapshot</TabsTrigger>
         <TabsTrigger value="stock-risk">Stock Risk</TabsTrigger>
-        <TabsTrigger value="forecast-accuracy">Forecast Accuracy</TabsTrigger>
+        <TabsTrigger value="forecast-accuracy">Forecast Quality</TabsTrigger>
         <TabsTrigger value="priority-actions">Priority Actions</TabsTrigger>
       </TabsList>
 
@@ -468,7 +468,7 @@ export function OverviewInsights() {
                   <TableRow key={row.seriesKey}>
                     <TableCell className="font-medium">{row.label}</TableCell>
                     <TableCell className="text-right">{formatNumberOrDash(row.onHand)}</TableCell>
-                    <TableCell className="text-right">{Number.isFinite(row.daysOfCover) ? row.daysOfCover : "--"}</TableCell>
+                    <TableCell className="text-right">{row.daysOfCover === null ? "--" : row.daysOfCover}</TableCell>
                     <TableCell>{row.stockoutDate}</TableCell>
                     <TableCell>
                       <Badge variant={riskBadgeVariant(row.risk)}>{row.risk}</Badge>
@@ -485,19 +485,19 @@ export function OverviewInsights() {
 
       <TabsContent value="forecast-accuracy" className="mt-0">
         <div className="overflow-hidden rounded-lg border">
-          {forecastAccuracyData.length > 0 ? (
+          {forecastQualityData.length > 0 ? (
             <Table>
               <TableHeader className="bg-muted">
                 <TableRow>
                   <TableHead>SKU / Location</TableHead>
-                  <TableHead className="text-right">MAPE / sMAPE</TableHead>
+                  <TableHead className="text-right">Forecast error</TableHead>
                   <TableHead className="text-right">Bias</TableHead>
                   <TableHead>Confidence</TableHead>
                   <TableHead>Last Updated</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {forecastAccuracyData.map((row) => (
+                {forecastQualityData.map((row) => (
                   <TableRow key={row.seriesKey}>
                     <TableCell className="font-medium">{row.label}</TableCell>
                     <TableCell className="text-right">{row.error}</TableCell>
@@ -509,7 +509,7 @@ export function OverviewInsights() {
               </TableBody>
             </Table>
           ) : (
-            <div className="p-8 text-center text-sm text-muted-foreground">No forecast accuracy data available.</div>
+            <div className="p-8 text-center text-sm text-muted-foreground">No forecast quality data available.</div>
           )}
         </div>
       </TabsContent>

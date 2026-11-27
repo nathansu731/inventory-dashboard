@@ -33,6 +33,8 @@ import { Label } from "@/components/ui/label"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { useForecastCopilot } from "@/components/copilot/forecast-copilot-provider"
+import { ForecastRunSelector } from "@/components/forecasts/forecast-run-selector"
+import { buildRunScopedUrl, fetchForecastRuns, selectDefaultForecastRun, type ForecastRunOption } from "@/lib/forecast-runs"
 
 type SkuMetadata = {
   store?: string
@@ -58,7 +60,7 @@ type ReplenishmentSignalItem = {
   horizonDemand?: number
   onHand?: number
   onHandSource?: "provided" | "estimated" | "unknown"
-  daysOfCover?: number
+  daysOfCover?: number | null
   predictedStockoutDate?: string | null
   reorderByDate?: string | null
   recommendedReorderQty?: number
@@ -105,6 +107,7 @@ export const ReplenishmentsPage = () => {
   const { setCopilotContext } = useForecastCopilot()
 
   const initialQuery = searchParams.get("q") ?? ""
+  const initialRunId = searchParams.get("runId") ?? ""
   const initialStore = searchParams.get("store") ?? "all"
   const riskParam = searchParams.get("risk")
   const initialRisk: "all" | ReplenishmentRiskTier =
@@ -116,6 +119,8 @@ export const ReplenishmentsPage = () => {
     horizonParam === "14" || horizonParam === "60" ? horizonParam : "30"
 
   const [rows, setRows] = useState<ReplenishmentRow[]>([])
+  const [runs, setRuns] = useState<ForecastRunOption[]>([])
+  const [selectedRunId, setSelectedRunId] = useState(initialRunId)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [searchTerm, setSearchTerm] = useState(initialQuery)
@@ -127,7 +132,18 @@ export const ReplenishmentsPage = () => {
   const [inventoryCoverage, setInventoryCoverage] = useState<ReplenishmentSignalResult["inventoryCoverage"] | null>(null)
 
   useEffect(() => {
+    const loadRuns = async () => {
+      const nextRuns = await fetchForecastRuns(25)
+      setRuns(nextRuns)
+      const defaultRun = selectDefaultForecastRun(nextRuns)
+      if (!selectedRunId && defaultRun?.runId) setSelectedRunId(defaultRun.runId)
+    }
+    void loadRuns()
+  }, [selectedRunId])
+
+  useEffect(() => {
     const nextQuery = searchParams.get("q") ?? ""
+    const nextRunId = searchParams.get("runId") ?? ""
     const nextStore = searchParams.get("store") ?? "all"
     const nextRiskParam = searchParams.get("risk")
     const nextRisk: "all" | ReplenishmentRiskTier =
@@ -139,10 +155,11 @@ export const ReplenishmentsPage = () => {
       nextHorizonParam === "14" || nextHorizonParam === "60" ? nextHorizonParam : "30"
 
     if (nextQuery !== searchTerm) setSearchTerm(nextQuery)
+    if (nextRunId && nextRunId !== selectedRunId) setSelectedRunId(nextRunId)
     if (nextStore !== selectedStore) setSelectedStore(nextStore)
     if (nextRisk !== selectedRisk) setSelectedRisk(nextRisk)
     if (nextHorizon !== horizonDays) setHorizonDays(nextHorizon)
-  }, [searchParams, searchTerm, selectedStore, selectedRisk, horizonDays])
+  }, [searchParams, searchTerm, selectedRunId, selectedStore, selectedRisk, horizonDays])
 
   useEffect(() => {
     const params = new URLSearchParams(searchParams.toString())
@@ -159,12 +176,15 @@ export const ReplenishmentsPage = () => {
     if (horizonDays !== "30") params.set("horizon", horizonDays)
     else params.delete("horizon")
 
+    if (selectedRunId) params.set("runId", selectedRunId)
+    else params.delete("runId")
+
     const nextQueryString = params.toString()
     const currentQueryString = searchParams.toString()
     if (nextQueryString !== currentQueryString) {
       router.replace(nextQueryString ? `${pathname}?${nextQueryString}` : pathname, { scroll: false })
     }
-  }, [searchTerm, selectedStore, selectedRisk, horizonDays, searchParams, router, pathname])
+  }, [searchTerm, selectedStore, selectedRisk, horizonDays, selectedRunId, searchParams, router, pathname])
 
   useEffect(() => {
     const load = async () => {
@@ -173,9 +193,9 @@ export const ReplenishmentsPage = () => {
 
       try {
         const [signals, metadata, dailyForecasts] = await Promise.all([
-          fetchForecastResult<ReplenishmentSignalResult>(`/api/get-replenishment-signals?horizon=${horizonDays}`),
-          fetchForecastResult<Record<string, SkuMetadata>>("/api/get-skus-metadata"),
-          fetchForecastResult<DailyForecast[]>("/api/get-daily-forecasts"),
+          fetchForecastResult<ReplenishmentSignalResult>(buildRunScopedUrl(`/api/get-replenishment-signals?horizon=${horizonDays}`, selectedRunId)),
+          fetchForecastResult<Record<string, SkuMetadata>>(buildRunScopedUrl("/api/get-skus-metadata", selectedRunId)),
+          fetchForecastResult<DailyForecast[]>(buildRunScopedUrl("/api/get-daily-forecasts", selectedRunId)),
         ])
 
         const signalItems = Array.isArray(signals?.items) ? signals.items : []
@@ -190,7 +210,7 @@ export const ReplenishmentsPage = () => {
             horizonDemand: Number(item.horizonDemand ?? 0),
             estimatedOnHand: Number(item.onHand ?? 0),
             onHandSource: item.onHandSource || "unknown",
-            daysOfCover: Number(item.daysOfCover ?? 0),
+            daysOfCover: typeof item.daysOfCover === "number" && Number.isFinite(item.daysOfCover) ? item.daysOfCover : null,
             predictedStockoutDate: item.predictedStockoutDate ?? null,
             reorderByDate: item.reorderByDate ?? null,
             recommendedReorderQty: Number(item.recommendedReorderQty ?? 0),
@@ -234,7 +254,7 @@ export const ReplenishmentsPage = () => {
     }
 
     void load()
-  }, [horizonDays])
+  }, [horizonDays, selectedRunId])
 
   const stores = useMemo(() => {
     const values = new Set<string>()
@@ -265,6 +285,7 @@ export const ReplenishmentsPage = () => {
   useEffect(() => {
     setCopilotContext({
       pageId: "replenishments",
+      runId: selectedRunId || null,
       route: pathname || "/replenishments",
       contextMode: "analysis",
       selectedSku: selectedRow?.sku || null,
@@ -272,7 +293,7 @@ export const ReplenishmentsPage = () => {
     })
 
     return () => setCopilotContext(null)
-  }, [pathname, selectedRow?.sku, selectedRow?.store, selectedStore, setCopilotContext])
+  }, [pathname, selectedRow?.sku, selectedRow?.store, selectedRunId, selectedStore, setCopilotContext])
 
   const summary = useMemo(() => summarizeReplenishment(filteredRows), [filteredRows])
   const providedInventoryCount = inventoryCoverage?.providedCount ?? rows.filter((row) => row.onHandSource === "provided").length
@@ -289,10 +310,12 @@ export const ReplenishmentsPage = () => {
   )
 
   const avgDaysCover = useMemo(
-    () =>
-      filteredRows.length > 0
-        ? filteredRows.reduce((sum, row) => sum + row.daysOfCover, 0) / filteredRows.length
-        : 0,
+    () => {
+      const coveredRows = filteredRows.filter((row) => row.daysOfCover !== null)
+      return coveredRows.length > 0
+        ? coveredRows.reduce((sum, row) => sum + (row.daysOfCover ?? 0), 0) / coveredRows.length
+        : null
+    },
     [filteredRows]
   )
 
@@ -305,11 +328,14 @@ export const ReplenishmentsPage = () => {
   return (
     <div className="min-h-screen bg-background">
       <div className="container max-w-[2000px] mx-auto p-5 min-w-0 space-y-5">
-        <div>
-          <h1 className="text-3xl font-bold text-foreground">Replenishments</h1>
-          <p className="text-muted-foreground mt-1">
-            Advisory-only stock outage visibility based on forecast demand. Automated purchasing is not enabled.
-          </p>
+        <div className="flex flex-col gap-3 xl:flex-row xl:items-end xl:justify-between">
+          <div>
+            <h1 className="text-3xl font-bold text-foreground">Replenishments</h1>
+            <p className="text-muted-foreground mt-1">
+              Advisory-only stock outage visibility based on forecast demand. Automated purchasing is not enabled.
+            </p>
+          </div>
+          <ForecastRunSelector runs={runs} value={selectedRunId} onValueChange={setSelectedRunId} />
         </div>
 
         <Card className="border-blue-100 bg-blue-50/70 py-0">
@@ -369,7 +395,7 @@ export const ReplenishmentsPage = () => {
           <Card className="gap-2 py-2">
             <CardHeader>
               <CardDescription>Average Days Of Cover</CardDescription>
-              <CardTitle className="text-2xl">{avgDaysCover.toFixed(1)}</CardTitle>
+              <CardTitle className="text-2xl">{avgDaysCover === null ? "--" : avgDaysCover.toFixed(1)}</CardTitle>
             </CardHeader>
             <CardContent className="text-xs text-muted-foreground">Current filter scope</CardContent>
           </Card>
@@ -495,7 +521,7 @@ export const ReplenishmentsPage = () => {
                               <span className="ml-1 text-[10px] text-muted-foreground">(est.)</span>
                             )}
                           </TableCell>
-                          <TableCell className="text-right align-top">{row.daysOfCover.toFixed(1)}</TableCell>
+                          <TableCell className="text-right align-top">{row.daysOfCover === null ? "--" : row.daysOfCover.toFixed(1)}</TableCell>
                           <TableCell className="align-top">{formatDate(row.predictedStockoutDate)}</TableCell>
                           <TableCell className="text-right align-top">{formatNumber(row.recommendedReorderQty)}</TableCell>
                           <TableCell className="align-top">{formatDate(row.reorderByDate)}</TableCell>

@@ -30,37 +30,25 @@ export function SiteHeader() {
   }, [])
 
   const planRaw =
-    typeof profile?.["custom:plan"] === "string"
-      ? profile["custom:plan"]
-      : typeof profile?.tenant_plan === "string"
-        ? profile.tenant_plan
-        : "launch"
+    typeof profile?.tenant_plan === "string"
+      ? profile.tenant_plan
+      : typeof profile?.["custom:plan"] === "string"
+        ? profile["custom:plan"]
+        : "free"
   const accessState = getSubscriptionAccessState({
     plan: planRaw,
     tenantStatus: profile?.effective_tenant_status ?? profile?.tenant_status,
     subscriptionStatus: profile?.["custom:sub_status"],
-    trialEndsAt: profile?.trial_ends_at,
   })
-  const planName =
-    accessState.plan === "enterprise" ? "Enterprise" : accessState.plan === "professional" ? "Professional" : "Launch"
 
   return (
     <header className="flex h-(--header-height) shrink-0 items-center gap-2 border-b transition-[width,height] ease-linear group-has-data-[collapsible=icon]/sidebar-wrapper:h-(--header-height)">
       <div className="flex w-full items-center gap-1 px-4 py-1 lg:gap-2 lg:px-6">
-        {accessState.accessRestricted ? (
-          <div className="hidden md:flex items-center gap-3 rounded-md bg-red-50 px-3 py-1 text-sm text-red-900">
-            <span>Your free trial has ended. Upgrade to restore access.</span>
+        {accessState.isOnFreePlan ? (
+          <div className="hidden items-center gap-3 px-1 py-1 text-sm text-muted-foreground md:flex">
+            <span>Free plan · 100 SKU runs per month</span>
             <Button asChild size="sm" className="h-7">
-              <Link href={accessState.restoreAccessHref}>Restore Access</Link>
-            </Button>
-          </div>
-        ) : accessState.trialDaysLeft ? (
-          <div className="hidden md:flex items-center gap-3 text-sm text-amber-900 px-1 py-1">
-            <span>
-              You have {accessState.trialDaysLeft} day{accessState.trialDaysLeft === 1 ? "" : "s"} left in your {planName} free trial.
-            </span>
-            <Button asChild size="sm" className="h-7">
-              <Link href={accessState.upgradeHref}>Upgrade Now</Link>
+              <Link href={accessState.upgradeHref}>View Plans</Link>
             </Button>
           </div>
         ) : null}

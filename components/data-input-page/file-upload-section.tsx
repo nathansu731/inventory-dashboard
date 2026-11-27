@@ -6,21 +6,26 @@ import {Button} from "@/components/ui/button";
 import {Badge} from "@/components/ui/badge";
 import {Progress} from "@/components/ui/progress";
 import type React from "react";
+import {AccountingExportGuide, AccountingExportSummary} from "@/components/data-input-page/accounting-export-help";
+import type {AccountingExportImport} from "@/components/data-input-page/use-data-input-controller";
+import type {AccountingExportOptions} from "@/lib/accounting-exports";
 
 type FileUploadSectionProps = {
     handleFileUpload: (event: React.ChangeEvent<HTMLInputElement>) => void,
-    handleFileDrop: (file: File) => void,
+    handleFileDrop: (files: File[]) => void,
     uploadedFile: File | null,
+    accountingExportImport: AccountingExportImport | null,
+    updateAccountingExportOptions: (changes: AccountingExportOptions) => void,
     isProcessing: boolean,
     uploadProgress: number,
 }
 
-export const FileUploadSection = ({handleFileUpload, handleFileDrop, uploadedFile, isProcessing, uploadProgress}: FileUploadSectionProps) => {
+export const FileUploadSection = ({handleFileUpload, handleFileDrop, uploadedFile, accountingExportImport, updateAccountingExportOptions, isProcessing, uploadProgress}: FileUploadSectionProps) => {
     const onDrop = (event: React.DragEvent<HTMLDivElement>) => {
         event.preventDefault()
-        const file = event.dataTransfer.files?.[0]
-        if (file) {
-            handleFileDrop(file)
+        const files = Array.from(event.dataTransfer.files ?? [])
+        if (files.length > 0) {
+            handleFileDrop(files)
         }
     }
 
@@ -35,7 +40,7 @@ export const FileUploadSection = ({handleFileUpload, handleFileDrop, uploadedFil
                     <Upload className="h-5 w-5" />
                     File Upload
                 </CardTitle>
-                <CardDescription>Upload the main sales history CSV for forecasting. Recent, clean sales history only. If it includes an `on_hand` column, inventory can be inferred automatically.</CardDescription>
+                <CardDescription>Upload the main sales history CSV for forecasting, or a sales export straight from Xero or MYOB. Recent, clean sales history only. If a CSV includes an `on_hand` column, inventory can be inferred automatically.</CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
                 <Label htmlFor="file-upload" className="cursor-pointer">
@@ -47,13 +52,14 @@ export const FileUploadSection = ({handleFileUpload, handleFileDrop, uploadedFil
                     <Upload className="h-12 w-12 text-muted-foreground mx-auto mb-4" />
                     <div className="space-y-2">
                         <p className="text-sm font-medium">Drop files here or click to browse</p>
-                        <p className="text-xs text-muted-foreground">Supports CSV files up to 10MB with recent forecast history only, typically up to the last 2 years depending on plan</p>
+                        <p className="text-xs text-muted-foreground">Supports CSV files up to 10MB, and Xero (.csv) or MYOB (.txt) sales exports up to 50MB. Forecasting uses the most recent 2 years per SKU-location series.</p>
                     </div>
                     <Input
                         type="file"
                         className="hidden"
                         id="file-upload"
-                        accept=".csv,text/csv"
+                        accept=".csv,.txt,text/csv,text/plain"
+                        multiple
                         onChange={handleFileUpload}
                     />
                         <Button variant="outline" className="invisible mt-4 bg-transparent">
@@ -61,6 +67,8 @@ export const FileUploadSection = ({handleFileUpload, handleFileDrop, uploadedFil
                         </Button>
                     </div>
                 </Label>
+
+                <AccountingExportGuide hasUpload={Boolean(uploadedFile)} />
 
                 {uploadedFile && (
                     <div className="space-y-3">
@@ -74,6 +82,10 @@ export const FileUploadSection = ({handleFileUpload, handleFileDrop, uploadedFil
                                 {isProcessing ? "Processing" : "Ready"}
                             </Badge>
                         </div>
+
+                        {accountingExportImport && !isProcessing && (
+                            <AccountingExportSummary summary={accountingExportImport} onOptionsChange={updateAccountingExportOptions} />
+                        )}
 
                         {isProcessing && (
                             <div className="space-y-2">

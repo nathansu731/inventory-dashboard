@@ -48,7 +48,7 @@ const buildSummaryRows = (data: MonthlyTotalsResult | null): SummaryRow[] => {
             status: data.activeAccounts?.status ?? "stable",
         },
         {
-            metric: "Growth Rate",
+            metric: "Demand Growth Rate",
             value: formatVariance(data.growthRate?.variance),
             variance: formatVariance(data.growthRate?.variance),
             status: data.growthRate?.status ?? "stable",

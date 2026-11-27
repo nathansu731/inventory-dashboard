@@ -12,7 +12,7 @@ import { ForecastTable } from "@/components/forecast-navigator/forecast-table"
 import { ForecastChart } from "@/components/forecast-navigator/forecast-chart"
 import { ForecastRunSelector } from "@/components/forecasts/forecast-run-selector"
 import { fetchForecastResult } from "@/lib/forecasting"
-import { buildRunScopedUrl, fetchForecastRuns, formatRunTimestamp, type ForecastRunOption } from "@/lib/forecast-runs"
+import { buildRunScopedUrl, fetchForecastRuns, formatRunTimestamp, selectDefaultForecastRun, type ForecastRunOption } from "@/lib/forecast-runs"
 import { useProjectionDiagnostics } from "@/hooks/use-projection-diagnostics"
 import {
   type AggregationLabel,
@@ -41,6 +41,8 @@ type ForecastItem = {
   periods: string[]
   demand?: Record<string, number | null>
   forecastBaseline?: Record<string, number | null>
+  originalForecastBaseline?: Record<string, number | null>
+  scenarioBaseline?: Record<string, number | null>
   demandAdjustment?: Record<string, number | null>
   forecastAdjustment?: Record<string, number | null>
   variance?: Record<string, number | null>
@@ -79,6 +81,11 @@ const buildAdjustedMap = (item?: ForecastItem | null) => {
     result[period] = Number.isFinite(total) ? total : null
   })
   return result
+}
+
+const buildParentBaselineMap = (item?: ForecastItem | null) => {
+  if (!item) return {}
+  return item.scenarioBaseline ?? item.originalForecastBaseline ?? item.forecastBaseline ?? {}
 }
 
 export const ForecastNavigator = () => {
@@ -120,8 +127,9 @@ export const ForecastNavigator = () => {
     const loadRuns = async () => {
       const nextRuns = await fetchForecastRuns(25)
       setRuns(nextRuns)
-      if (!selectedRunId && nextRuns[0]?.runId) {
-        setSelectedRunId(nextRuns[0].runId)
+      const defaultRun = selectDefaultForecastRun(nextRuns)
+      if (!selectedRunId && defaultRun?.runId) {
+        setSelectedRunId(defaultRun.runId)
       }
     }
     void loadRuns()
@@ -243,7 +251,9 @@ export const ForecastNavigator = () => {
     if (!selectedItem) return []
     const aggregatedMaps = LABEL_MAP.reduce<Record<string, Record<string, number | null>>>((acc, entry) => {
       acc[String(entry.key)] = aggregateValueMap(
-        (selectedItem[entry.key] as Record<string, number | null> | undefined) ?? {},
+        entry.key === "forecastBaseline"
+          ? buildParentBaselineMap(selectedItem)
+          : (selectedItem[entry.key] as Record<string, number | null> | undefined) ?? {},
         sourcePeriods,
         buckets
       )

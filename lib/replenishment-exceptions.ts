@@ -56,7 +56,7 @@ export const buildReplenishmentExceptionDetail = (row: ReplenishmentRow) => {
     .filter(Boolean)
     .join(", ")
 
-  const cover = `${row.daysOfCover.toFixed(1)} days cover`
+  const cover = row.daysOfCover === null ? "days of cover not applicable" : `${row.daysOfCover.toFixed(1)} days cover`
   const inventoryNote = row.onHandSource === "estimated" ? " Estimated inventory basis." : ""
 
   if (timing) {

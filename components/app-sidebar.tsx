@@ -91,7 +91,6 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
     plan: profile?.tenant_plan ?? profile?.["custom:plan"],
     tenantStatus: profile?.effective_tenant_status ?? profile?.tenant_status,
     subscriptionStatus: profile?.["custom:sub_status"],
-    trialEndsAt: profile?.trial_ends_at,
   })
   const navItems = accessState.accessRestricted
     ? [

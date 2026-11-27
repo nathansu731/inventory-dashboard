@@ -1,7 +1,8 @@
 import crypto from "crypto"
 import { NextResponse } from "next/server"
-import { DynamoDBClient, GetItemCommand, PutItemCommand, QueryCommand } from "@aws-sdk/client-dynamodb"
+import { DynamoDBClient, GetItemCommand, PutItemCommand, QueryCommand, type AttributeValue } from "@aws-sdk/client-dynamodb"
 import { marshall, unmarshall } from "@aws-sdk/util-dynamodb"
+import { isWithinReportHistory, normalizePlanKey, type PlanKey } from "@/lib/plan-entitlements"
 
 const MAX_LIMIT = 100
 
@@ -18,8 +19,7 @@ type SavedReportSnapshot = {
   doneCount: number
   failedCount: number
   scenarioCount?: number
-  averageSmape: number | null
-  averageAccuracy: number | null
+  averageWmape: number | null
   averageTotalSkus: number | null
   totalSeries?: number
   highErrorSeries?: number
@@ -48,15 +48,16 @@ const resolveRegion = () => {
 const decodeNextToken = (token: string | null) => {
   if (!token) return undefined
   try {
-    return JSON.parse(Buffer.from(token, "base64").toString("utf8"))
+    const parsed = JSON.parse(Buffer.from(token, "base64").toString("utf8")) as { offset?: unknown }
+    return Number.isFinite(Number(parsed.offset)) ? Math.max(0, Math.floor(Number(parsed.offset))) : 0
   } catch {
-    return undefined
+    return 0
   }
 }
 
-const encodeNextToken = (key?: Record<string, unknown>) => {
-  if (!key) return null
-  return Buffer.from(JSON.stringify(key), "utf8").toString("base64")
+const encodeNextToken = (offset: number | null) => {
+  if (offset === null) return null
+  return Buffer.from(JSON.stringify({ offset }), "utf8").toString("base64")
 }
 
 const sanitizeCriteria = (input: unknown): SavedReportCriteria => {
@@ -88,8 +89,7 @@ const sanitizeSnapshot = (input: unknown): SavedReportSnapshot | null => {
     doneCount: toCount(obj.doneCount),
     failedCount: toCount(obj.failedCount),
     scenarioCount: toCount(obj.scenarioCount),
-    averageSmape: toNullableNumber(obj.averageSmape),
-    averageAccuracy: toNullableNumber(obj.averageAccuracy),
+    averageWmape: toNullableNumber(obj.averageWmape),
     averageTotalSkus: toNullableNumber(obj.averageTotalSkus),
     totalSeries: toCount(obj.totalSeries),
     highErrorSeries: toCount(obj.highErrorSeries),
@@ -120,17 +120,41 @@ const getTenantContext = async () => {
   const { getAuthenticatedApiContext } = await import("@/lib/server-auth")
   const { getTenantIdFromToken } = await import("@/lib/auth")
 
-  const { idToken, cookiesToSet, errorResponse } = await getAuthenticatedApiContext()
+  const { idToken, cookiesToSet, errorResponse, tenantRecord } = await getAuthenticatedApiContext()
   if (!idToken) {
-    return { error: errorResponse, cookiesToSet, tenantId: "" }
+    return { error: errorResponse, cookiesToSet, plan: "free" as PlanKey, tenantId: "" }
   }
 
   const tenantId = getTenantIdFromToken(idToken)
   if (!tenantId) {
-    return { error: NextResponse.json({ error: "missing_tenant" }, { status: 403 }), cookiesToSet, tenantId: "" }
+    return { error: NextResponse.json({ error: "missing_tenant" }, { status: 403 }), cookiesToSet, plan: "free" as PlanKey, tenantId: "" }
   }
 
-  return { error: null, cookiesToSet, tenantId }
+  return { error: null, cookiesToSet, plan: normalizePlanKey(tenantRecord?.plan), tenantId }
+}
+
+const queryAllReports = async (ddb: DynamoDBClient, tableName: string, tenantId: string) => {
+  const items: Record<string, unknown>[] = []
+  let exclusiveStartKey: Record<string, AttributeValue> | undefined
+  do {
+    const result = await ddb.send(
+      new QueryCommand({
+        TableName: tableName,
+        KeyConditionExpression: "tenantId = :tenantId",
+        ExpressionAttributeValues: { ":tenantId": { S: tenantId } },
+        ExclusiveStartKey: exclusiveStartKey,
+      }),
+    )
+    items.push(...(result.Items ?? []).map((item) => unmarshall(item) as Record<string, unknown>))
+    exclusiveStartKey = result.LastEvaluatedKey
+  } while (exclusiveStartKey)
+  return items
+}
+
+const visibleReportsForPlan = (items: SavedReportDefinition[], plan: PlanKey) => {
+  const sorted = [...items].sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime())
+  if (plan === "enterprise") return sorted
+  return sorted.filter((item) => isWithinReportHistory(item.createdAt, plan))
 }
 
 const withCookies = (response: NextResponse, cookiesToSet: Array<{ name: string; value: string; options: Record<string, unknown> }>) => {
@@ -141,7 +165,7 @@ const withCookies = (response: NextResponse, cookiesToSet: Array<{ name: string;
 }
 
 export async function GET(request: Request) {
-  const { error, cookiesToSet, tenantId } = await getTenantContext()
+  const { error, cookiesToSet, plan, tenantId } = await getTenantContext()
   if (error) return withCookies(error, cookiesToSet)
 
   const tableName = process.env.SAVED_REPORTS_TABLE || ""
@@ -153,30 +177,24 @@ export async function GET(request: Request) {
   const { searchParams } = new URL(request.url)
   const limitRaw = Number(searchParams.get("limit") ?? "50")
   const limit = Number.isFinite(limitRaw) ? Math.max(1, Math.min(MAX_LIMIT, limitRaw)) : 50
-  const nextToken = searchParams.get("nextToken")
+  const offset = decodeNextToken(searchParams.get("nextToken")) ?? 0
 
   const ddb = new DynamoDBClient({ region })
-  const result = await ddb.send(
-    new QueryCommand({
-      TableName: tableName,
-      KeyConditionExpression: "tenantId = :tenantId",
-      ExpressionAttributeValues: {
-        ":tenantId": { S: tenantId },
-      },
-      Limit: limit,
-      ExclusiveStartKey: decodeNextToken(nextToken),
-    }),
-  )
-
-  const items = (result.Items ?? [])
-    .map((it) => parseItem(unmarshall(it) as Record<string, unknown>))
+  const allItems = await queryAllReports(ddb, tableName, tenantId)
+  const visibleItems = visibleReportsForPlan(
+    allItems
+    .map((item) => parseItem(item))
     .filter((it): it is SavedReportDefinition => Boolean(it))
-    .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime())
+    , plan,
+  )
+  const items = visibleItems.slice(offset, offset + limit)
+  const nextOffset = offset + items.length < visibleItems.length ? offset + items.length : null
 
   return withCookies(
     NextResponse.json({
       items,
-      nextToken: encodeNextToken(result.LastEvaluatedKey as Record<string, unknown> | undefined),
+      nextToken: encodeNextToken(nextOffset),
+      historyDays: plan === "free" ? 2 * 31 : plan === "launch" ? 2 * 365 : plan === "professional" ? 5 * 365 : null,
     }),
     cookiesToSet,
   )

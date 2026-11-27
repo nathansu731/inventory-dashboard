@@ -24,6 +24,7 @@ import {
   type ReplenishmentException,
 } from "@/lib/replenishment-exceptions"
 import type { ReplenishmentRiskTier, ReplenishmentRow } from "@/lib/replenishments"
+import { resolveWmape } from "@/lib/forecast-metrics"
 
 type SkuMetadata = {
   sku?: string
@@ -64,32 +65,36 @@ type ReportSummary = {
       totalAbsoluteForecastDelta?: number
     }
   }
-}
-
-type MonthlyMetric = {
-  value: number
-  variance: number
-  status: "positive" | "negative" | "stable"
-}
-
-type MonthlyTotalsResult = {
-  totalRevenue?: MonthlyMetric
-  stockoutRiskSkus?: MonthlyMetric
-  forecastAccuracy?: MonthlyMetric
-  growthRate?: MonthlyMetric
+  validation?: {
+    selectedModel?: {
+      metrics?: {
+        wmape?: number
+      }
+    }
+  }
 }
 
 type ReplenishmentSignalItem = {
   sku?: string
   store?: string
   risk?: ReplenishmentRiskTier
-  daysOfCover?: number
+  daysOfCover?: number | null
   horizonDemand?: number
   predictedStockoutDate?: string | null
   recommendedReorderQty?: number
   reorderByDate?: string | null
   reason?: string
   onHandSource?: "provided" | "estimated" | "unknown"
+}
+
+type ForecastMetricItem = {
+  periods?: string[]
+  demand?: Record<string, number | null>
+  forecastBaseline?: Record<string, number | null>
+}
+
+type ForecastValuesPayload = {
+  items?: ForecastMetricItem[]
 }
 
 type DashboardAlert = {
@@ -121,18 +126,18 @@ export const DashboardBody = () => {
   const [metadata, setMetadata] = useState<Record<string, SkuMetadata>>({})
   const [dailyForecasts, setDailyForecasts] = useState<DailyForecast[]>([])
   const [reportSummary, setReportSummary] = useState<ReportSummary | null>(null)
-  const [monthlyTotals, setMonthlyTotals] = useState<MonthlyTotalsResult | null>(null)
+  const [forecastItems, setForecastItems] = useState<ForecastMetricItem[]>([])
   const [replenishmentSignals, setReplenishmentSignals] = useState<ReplenishmentSignalItem[]>([])
   const [notifications, setNotifications] = useState<ApiNotification[]>([])
   const projectionDiagnostics = useProjectionDiagnostics()
 
   useEffect(() => {
     const loadDashboardData = async () => {
-      const [meta, daily, summary, totals, signals, notificationsRes] = await Promise.all([
+      const [meta, daily, summary, values, signals, notificationsRes] = await Promise.all([
         fetchForecastResult<Record<string, SkuMetadata>>("/api/get-skus-metadata"),
         fetchForecastResult<DailyForecast[]>("/api/get-daily-forecasts"),
         fetchForecastResult<ReportSummary>("/api/get-report-summary"),
-        fetchForecastResult<MonthlyTotalsResult>("/api/get-monthly-totals"),
+        fetchForecastResult<ForecastValuesPayload>("/api/get-merged-sku-forecast-values"),
         fetchForecastResult<{ items?: ReplenishmentSignalItem[] }>("/api/get-replenishment-signals"),
         fetch("/api/list-notifications?limit=8", { cache: "no-store" }).then((res) => (res.ok ? res.json() : null)),
       ])
@@ -142,7 +147,7 @@ export const DashboardBody = () => {
         setDailyForecasts(daily)
       }
       if (summary) setReportSummary(summary)
-      if (totals) setMonthlyTotals(totals)
+      setForecastItems(values?.items ?? [])
       setReplenishmentSignals(Array.isArray(signals?.items) ? signals.items : [])
       setNotifications(((notificationsRes?.items ?? []) as ApiNotification[]))
     }
@@ -301,7 +306,11 @@ export const DashboardBody = () => {
 
   const metricsData = useMemo(() => {
     const totalSkus = reportSummary?.totalSeries ?? reportSummary?.totalSkus ?? Object.keys(metadata).length
-    const accuracyPercent = Number(monthlyTotals?.forecastAccuracy?.value ?? 0)
+    const wmape = resolveWmape(reportSummary?.validation?.selectedModel?.metrics?.wmape, forecastItems)
+    const hasWmape = typeof wmape === "number" && Number.isFinite(wmape)
+    const wmapeLabel = hasWmape ? `${wmape.toFixed(1)}%` : "--"
+    const forecastingAccuracy = hasWmape ? Math.max(0, 100 - wmape) : null
+    const forecastingAccuracyLabel = forecastingAccuracy === null ? "--" : `${forecastingAccuracy.toFixed(1)}%`
     const highRiskCount = replenishmentSignals.filter((item) => {
       const risk = String(item.risk || "").toLowerCase()
       return risk === "critical" || risk === "high"
@@ -326,9 +335,9 @@ export const DashboardBody = () => {
           value: Number.isFinite(totalSkus) ? totalSkus.toLocaleString() : "--",
           description: "Competitor dashboards typically surface coverage first so planners know whether they are looking at a complete item-location population.",
           bullets: [
-            `${totalSkus} SKU-location series are represented in the current run.`,
+            `${totalSkus} SKU-location series are represented in the current portfolio.`,
             `${reportSummary?.dateStart || "--"} to ${reportSummary?.dateEnd || "--"} is the underlying history range.`,
-            `${(reportSummary?.runConfig?.executedModel || "-").toUpperCase()} in ${(reportSummary?.runConfig?.executedMode || "-").toUpperCase()} mode produced the latest forecast.`,
+            "Each series uses its latest completed baseline run; local and global outputs can coexist.",
           ],
           links: [
             { href: "/kpis", label: "Open KPI Summary" },
@@ -337,17 +346,17 @@ export const DashboardBody = () => {
         },
       },
       {
-        title: "Forecast Accuracy",
-        value: Number.isFinite(accuracyPercent) ? `${accuracyPercent.toFixed(1)}%` : "--",
-        change: Number.isFinite(accuracyPercent) ? "validation-backed quality signal" : "",
+        title: "Forecasting Accuracy",
+        value: forecastingAccuracyLabel,
+        change: hasWmape ? "validation-backed quality signal · higher is better (100% − wMAPE)" : "",
         trend: "up" as const,
         icon: TrendingUp,
         insight: {
-          title: "Forecast Accuracy",
-          value: Number.isFinite(accuracyPercent) ? `${accuracyPercent.toFixed(1)}%` : "--",
+          title: "Forecasting Accuracy",
+          value: forecastingAccuracyLabel,
           description: "Comparable demand-planning dashboards emphasize exception-based planning, so this tile is intended as a drilldown into forecast quality and where it breaks down.",
           bullets: [
-            `Latest validation accuracy index is ${accuracyPercent.toFixed(1)}%.`,
+            hasWmape ? `Portfolio forecasting accuracy is ${forecastingAccuracyLabel} (100% − ${wmapeLabel} wMAPE); higher is better.` : "Validation wMAPE is not available for this portfolio.",
             `${assumptionsAffected > 0 ? `${assumptionsAffected} forecast points were materially adjusted by assumptions.` : "No material assumption overrides were applied in the latest run."}`,
             `Use KPI pages to see which SKU-locations are driving error rather than treating this as a single pass/fail score.`,
           ],
@@ -400,7 +409,7 @@ export const DashboardBody = () => {
         },
       },
     ]
-  }, [reportSummary, metadata, monthlyTotals, replenishmentSignals, dailyForecasts, categories.length])
+  }, [reportSummary, metadata, replenishmentSignals, dailyForecasts, categories.length, forecastItems])
 
   const dashboardInsights = useMemo(() => {
     const peakDay = chartData.reduce((best, item) => (item.forecast > (best?.forecast ?? -1) ? item : best), chartData[0])
@@ -532,7 +541,7 @@ export const DashboardBody = () => {
         horizonDemand: Number(item.horizonDemand ?? 0),
         estimatedOnHand: 0,
         onHandSource: item.onHandSource || "unknown",
-        daysOfCover: Number(item.daysOfCover ?? 0),
+        daysOfCover: typeof item.daysOfCover === "number" && Number.isFinite(item.daysOfCover) ? item.daysOfCover : null,
         predictedStockoutDate: item.predictedStockoutDate ?? null,
         reorderByDate: item.reorderByDate ?? null,
         recommendedReorderQty: Number(item.recommendedReorderQty ?? 0),
@@ -609,7 +618,7 @@ export const DashboardBody = () => {
             {projectionDiagnostics?.projection?.updatedByRunId && (
               <div className="mt-2">
                 <Badge variant="outline" className="text-xs">
-                  Projection: {projectionDiagnostics.projection.updatedByRunId}
+                  Portfolio · latest per SKU/location · {projectionDiagnostics.projection.itemCount ?? 0} series · updated by {projectionDiagnostics.projection.updatedByRunId}
                   {projectionGeneratedAtLabel ? ` · ${projectionGeneratedAtLabel}` : ""}
                 </Badge>
               </div>
