@@ -30,31 +30,37 @@ export const useProfile = (): UseProfileState => {
     const [error, setError] = useState<string | null>(null);
 
     useEffect(() => {
-        let isMounted = true;
-        const controller = new AbortController();
+        let activeRequest: AbortController | undefined;
 
         const loadProfile = async () => {
+            activeRequest?.abort();
+            const controller = new AbortController();
+            activeRequest = controller;
+            setIsLoading(true);
             setError(null);
             try {
                 const response = await fetch("/api/auth/me", {
                     signal: controller.signal,
                 });
+                if (controller.signal.aborted) return;
                 if (!response.ok) {
-                    if (response.status !== 401) {
+                    if (response.status === 401) {
+                        setProfile(null);
+                    } else {
                         setError(`profile_error_${response.status}`);
                     }
                     return;
                 }
                 const payload = (await response.json()) as { profile?: UserProfile };
-                if (isMounted) {
+                if (!controller.signal.aborted) {
                     setProfile(payload.profile ?? null);
                 }
-            } catch (err) {
-                if (isMounted && !(err instanceof DOMException && err.name === "AbortError")) {
+            } catch {
+                if (!controller.signal.aborted) {
                     setError("profile_error");
                 }
             } finally {
-                if (isMounted) {
+                if (!controller.signal.aborted) {
                     setIsLoading(false);
                 }
             }
@@ -67,8 +73,7 @@ export const useProfile = (): UseProfileState => {
         window.addEventListener("tenant-profile-updated", refreshProfile);
 
         return () => {
-            isMounted = false;
-            controller.abort();
+            activeRequest?.abort();
             window.removeEventListener("tenant-profile-updated", refreshProfile);
         };
     }, []);

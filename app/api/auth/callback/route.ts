@@ -1,14 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
-import {
-    getTenantRecord,
-    getTenantsTableName,
-    getTokenUserContext,
-    normalizeUsersMap,
-    putTenantRecord,
-    resolveAwsRegion,
-    type TenantRecord,
-} from "@/lib/tenant-users";
+import { completeWorkspaceSignIn } from "@/lib/cognito-session";
 import { getServerCognitoConfig } from "@/lib/server-runtime-config";
 
 export async function GET(req: NextRequest) {
@@ -50,68 +41,14 @@ export async function GET(req: NextRequest) {
         return NextResponse.redirect(new URL("/login?error=oauth_failed", req.url));
     }
 
+    let onboarding;
     try {
-        const idToken = typeof tokens.id_token === "string" ? tokens.id_token : "";
-        const tokenCtx = idToken ? getTokenUserContext(idToken) : null;
-        const tableName = getTenantsTableName();
-        const region = resolveAwsRegion();
-
-        if (tokenCtx && tableName && region) {
-            const ddb = new DynamoDBClient({ region });
-            const now = new Date().toISOString();
-            const tenantRecord =
-                (await getTenantRecord(ddb, tableName, tokenCtx.tenantId)) ||
-                ({
-                    tenantId: tokenCtx.tenantId,
-                    name: `${tokenCtx.firstName} ${tokenCtx.lastName}`.trim(),
-                    primaryUserEmail: tokenCtx.email,
-                    status: "active",
-                    plan: "free",
-                    isOnFreePlan: true,
-                    createdAt: now,
-                } as TenantRecord);
-
-            const normalizedPlan = String(tenantRecord.plan || "free").toLowerCase();
-            const stripeSubId = typeof tenantRecord.stripeSubId === "string" ? tenantRecord.stripeSubId : "";
-            const tenantStatus = String(tenantRecord.status || "").toLowerCase();
-            const isLegacyTrial = ["trialing", "trial_expired"].includes(tenantStatus);
-            if (!stripeSubId && (normalizedPlan === "free" || isLegacyTrial)) {
-                tenantRecord.plan = "free";
-                tenantRecord.status = "active";
-                tenantRecord.isOnFreePlan = true;
-                delete tenantRecord.trialStartedAt;
-                delete tenantRecord.trialEndsAt;
-            } else {
-                tenantRecord.isOnFreePlan = normalizedPlan === "free";
-            }
-
-            const users = normalizeUsersMap(tenantRecord.users);
-            const existing = users[tokenCtx.sub];
-            users[tokenCtx.sub] = {
-                userId: tokenCtx.sub,
-                email: tokenCtx.email || existing?.email || "",
-                firstName: tokenCtx.firstName || existing?.firstName || "",
-                lastName: tokenCtx.lastName || existing?.lastName || "",
-                role: existing?.role || "admin",
-                inviteState: "accepted",
-                isActive: true,
-                isDeleted: false,
-                createdAt: existing?.createdAt || now,
-                updatedAt: now,
-                invitedBySub: existing?.invitedBySub,
-                invitedByEmail: existing?.invitedByEmail,
-                acceptedAt: existing?.acceptedAt || now,
-            };
-
-            tenantRecord.users = users;
-            tenantRecord.updatedAt = now;
-            await putTenantRecord(ddb, tableName, tenantRecord);
-        }
+        onboarding = await completeWorkspaceSignIn(tokens.id_token);
     } catch {
-        // best effort sync; do not block login redirect
+        return NextResponse.redirect(new URL("/login?error=workspace_access", req.url));
     }
 
-    const response = NextResponse.redirect(new URL("/overview", req.url));
+    const response = NextResponse.redirect(new URL(onboarding || "/overview", req.url));
     response.cookies.set("access_token", tokens.access_token, {
         httpOnly: true,
         secure: process.env.NODE_ENV === "production",

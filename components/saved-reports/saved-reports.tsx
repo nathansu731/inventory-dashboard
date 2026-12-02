@@ -7,7 +7,8 @@ import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { SavedReportsSearchBar } from "@/components/saved-reports/saved-reports-search-bar"
 import { SavedReportsTable } from "@/components/saved-reports/saved-reports-table"
-import { SavedReportDownloadDialog } from "@/components/saved-reports/saved-report-download-dialog"
+import { ReportDownloadDialog } from "@/components/reports/report-download-dialog"
+import type { ReportDownloadTarget } from "@/lib/report-downloads"
 import { deleteSavedReports, readAllSavedReports, upsertSavedReport, type SavedReportDefinition } from "@/lib/saved-reports"
 
 export const SavedReports = () => {
@@ -16,7 +17,7 @@ export const SavedReports = () => {
     const [reports, setReports] = useState<SavedReportDefinition[]>([])
     const [searchTerm, setSearchTerm] = useState("")
     const [selectedReports, setSelectedReports] = useState<string[]>([])
-    const [downloadReport, setDownloadReport] = useState<SavedReportDefinition | null>(null)
+    const [downloadTarget, setDownloadTarget] = useState<ReportDownloadTarget | null>(null)
     const [isLoading, setIsLoading] = useState(false)
     const [error, setError] = useState<string | null>(null)
 
@@ -118,16 +119,7 @@ export const SavedReports = () => {
     const handleBulkDownload = () => {
         const selected = reports.filter((r) => selectedReports.includes(r.id))
         if (selected.length === 0) return
-        const content = JSON.stringify(selected, null, 2)
-        const blob = new Blob([content], { type: "application/json;charset=utf-8;" })
-        const url = URL.createObjectURL(blob)
-        const link = document.createElement("a")
-        link.href = url
-        link.setAttribute("download", `saved-report-criteria-${new Date().toISOString().slice(0, 10)}.json`)
-        document.body.appendChild(link)
-        link.click()
-        document.body.removeChild(link)
-        URL.revokeObjectURL(url)
+        setDownloadTarget({ kind: "selection", reports: selected })
     }
 
     const handleBulkDelete = async () => {
@@ -203,13 +195,13 @@ export const SavedReports = () => {
                         selectedReports={selectedReports}
                         handleSelectAll={handleSelectAll}
                         handleSelectReport={handleSelectReport}
-                        handleDownload={setDownloadReport}
+                        handleDownload={(report) => setDownloadTarget({ kind: "saved", report })}
                         handleOpen={handleOpenReport}
                         handleDuplicate={(report) => void handleDuplicate(report)}
                         handleDeleteOne={(id) => void handleDeleteOne(id)}
                     />
                 )}
-                <SavedReportDownloadDialog report={downloadReport} onOpenChange={(open) => !open && setDownloadReport(null)} />
+                {downloadTarget && <ReportDownloadDialog target={downloadTarget} onClose={() => setDownloadTarget(null)} />}
             </div>
         </div>
     )

@@ -1,4 +1,4 @@
-import { DynamoDBClient, GetItemCommand, PutItemCommand } from "@aws-sdk/client-dynamodb"
+import { DynamoDBClient, GetItemCommand, UpdateItemCommand } from "@aws-sdk/client-dynamodb"
 import { marshall, unmarshall } from "@aws-sdk/util-dynamodb"
 import { normalizeProviderSetupConfig, type ProviderSetupConfig } from "@/lib/provider-source-config"
 
@@ -266,12 +266,18 @@ export const readTenantRecord = async (
 }
 
 export const writeTenantRecord = async (ddb: DynamoDBClient, tableName: string, record: TenantRecord) => {
-  await ddb.send(
-    new PutItemCommand({
-      TableName: tableName,
-      Item: marshall(record, { removeUndefinedValues: true }),
-    })
-  )
+  // Source operations own these fields. A concurrent membership or billing change must survive.
+  const fields = ["dataSourceAdapters", "dataSourceAudit", "dataSourceSecrets", "dataSources", "guardrailRateLimits", "scenarioRunUsage", "updatedAt"]
+    .filter((key) => record[key] !== undefined)
+  if (!fields.length) return
+  await ddb.send(new UpdateItemCommand({
+    TableName: tableName,
+    Key: marshall({ tenantId: record.tenantId }),
+    ConditionExpression: "attribute_exists(tenantId)",
+    UpdateExpression: "SET " + fields.map((key) => "#" + key + " = :" + key).join(", "),
+    ExpressionAttributeNames: Object.fromEntries(fields.map((key) => ["#" + key, key])),
+    ExpressionAttributeValues: marshall(Object.fromEntries(fields.map((key) => [":" + key, record[key]])), { removeUndefinedValues: true }),
+  }))
 }
 
 export const computeNextImportAt = (syncMode: SyncMode, nowIso: string) => {

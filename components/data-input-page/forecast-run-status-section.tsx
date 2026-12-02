@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useState } from "react"
 import Link from "next/link"
 import { Bell } from "lucide-react"
 import type { StreamRunSummary } from "@/components/data-input-page/use-run-status-stream"
@@ -51,16 +51,7 @@ export const ForecastRunStatusSection = ({ runStatus }: ForecastRunStatusSection
     return () => window.clearInterval(timer)
   }, [isActiveRun])
 
-  const activeStageLabel = useMemo(() => {
-    if (!isActiveRun) return null
-    const createdAtMs = runStatus?.createdAt ? new Date(runStatus.createdAt).getTime() : Date.now()
-    const startedAtMs = Number.isNaN(createdAtMs) ? Date.now() : createdAtMs
-    const elapsedSeconds = Math.max(0, Math.floor((Date.now() - startedAtMs) / 1000))
-    const stages = ["Analyzing Data", "Validating", "Forecasting"]
-    const stageIndex = normalizedStatus === "QUEUED" ? 0 : Math.min(stages.length - 1, Math.floor(elapsedSeconds / 8))
-    return stages[stageIndex]
-  }, [isActiveRun, normalizedStatus, runStatus?.createdAt])
-
+  const activeStageLabel = normalizedStatus === "QUEUED" ? "Waiting for a worker" : normalizedStatus === "DISPATCHING" ? "Preparing forecast batches" : "Forecasting"
   const animatedDots = ".".repeat(dotCount)
 
   return (
@@ -72,14 +63,24 @@ export const ForecastRunStatusSection = ({ runStatus }: ForecastRunStatusSection
           {formattedRunTime && <div className="text-xs text-muted-foreground">{formattedRunTime}</div>}
           {runStatus.message && <div className="text-xs text-muted-foreground">{runStatus.message}</div>}
         </div>
-        <div className="flex items-center gap-3">
-          {isActiveRun && activeStageLabel && (
+        <div className="flex flex-wrap items-center gap-3">
+          {isActiveRun && (
             <span className="inline-flex min-h-10 items-center px-1 py-2 text-sm font-bold text-slate-900">
               {activeStageLabel}
               <span className="ml-1 inline-block min-w-6 text-left text-base font-extrabold tracking-[0.2em] text-blue-700">{animatedDots}</span>
             </span>
           )}
           {hasStatus && <span className={`inline-flex min-h-10 items-center rounded-full px-4 py-2 text-sm font-medium ${statusTone}`}>{statusLabel}</span>}
+          {normalizedStatus === "DONE" && runStatus.runId && (
+            <>
+              <Link href={`/replenishments?runId=${encodeURIComponent(runStatus.runId)}`} className="rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground">
+                Review reorder shortlist
+              </Link>
+              <Link href={`/replenishments?runId=${encodeURIComponent(runStatus.runId)}&stock=enter`} className="rounded-md border bg-background px-4 py-2 text-sm font-medium">
+                Enter stock counts
+              </Link>
+            </>
+          )}
           {wasSubmitted && (
             <Link
               href="/notifications"

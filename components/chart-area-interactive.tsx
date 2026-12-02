@@ -15,6 +15,8 @@ import {
 import {
   ChartConfig,
   ChartContainer,
+  ChartLegend,
+  ChartLegendContent,
   ChartTooltip,
   ChartTooltipContent,
 } from "@/components/ui/chart"
@@ -36,18 +38,18 @@ export const description = "An interactive area chart"
 const chartConfig = {
   forecast: {
     label: "Forecast",
-    color: "var(--primary)",
+    theme: { light: "#0f766e", dark: "#5eead4" },
   },
   upper80: {
     label: "Upper 80%",
-    color: "var(--primary)",
+    theme: { light: "#b45309", dark: "#fbbf24" },
   },
 } satisfies ChartConfig
 
 export function ChartAreaInteractive() {
   const isMobile = useIsMobile() === true
   const [timeRange, setTimeRange] = React.useState("30d")
-  const [chartData, setChartData] = React.useState<{ date: string; forecast: number; upper80: number }[]>([])
+  const [chartData, setChartData] = React.useState<{ date: string; forecast: number; upper80: number | null }[]>([])
   const [isLoading, setIsLoading] = React.useState(false)
 
   React.useEffect(() => {
@@ -72,20 +74,20 @@ export function ChartAreaInteractive() {
         return
       }
 
-      const totals: Record<string, { forecast: number; upper80: number }> = {}
+      const totals: Record<string, { forecast: number; upper80: number | null }> = {}
       for (const row of mergedDaily) {
         const date = row.date
         if (!date) continue
-        if (!totals[date]) totals[date] = { forecast: 0, upper80: 0 }
-        totals[date].forecast += Number(row.forecast ?? 0)
-        totals[date].upper80 += Number(row.upper80 ?? 0)
+        const day = totals[date] ??= { forecast: 0, upper80: 0 }
+        day.forecast += Number(row.forecast ?? 0)
+        day.upper80 = day.upper80 !== null && row.upper80 !== undefined ? day.upper80 + row.upper80 : null
       }
 
       const data = Object.entries(totals)
         .map(([date, values]) => ({
           date,
           forecast: Number(values.forecast.toFixed(2)),
-          upper80: Number(values.upper80.toFixed(2)),
+          upper80: values.upper80 === null ? null : Number(values.upper80.toFixed(2)),
         }))
         .sort((a, b) => a.date.localeCompare(b.date))
 
@@ -168,12 +170,8 @@ export function ChartAreaInteractive() {
           <AreaChart data={filteredData}>
             <defs>
               <linearGradient id="fillForecast" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="5%" stopColor="var(--color-forecast)" stopOpacity={1.0} />
-                <stop offset="95%" stopColor="var(--color-forecast)" stopOpacity={0.1} />
-              </linearGradient>
-              <linearGradient id="fillUpper80" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="5%" stopColor="var(--color-upper80)" stopOpacity={0.8} />
-                <stop offset="95%" stopColor="var(--color-upper80)" stopOpacity={0.1} />
+                <stop offset="5%" stopColor="var(--color-forecast)" stopOpacity={0.32} />
+                <stop offset="95%" stopColor="var(--color-forecast)" stopOpacity={0.03} />
               </linearGradient>
             </defs>
             <CartesianGrid vertical={false} />
@@ -191,6 +189,7 @@ export function ChartAreaInteractive() {
                 })
               }}
             />
+            <ChartLegend content={<ChartLegendContent />} />
             <ChartTooltip
               cursor={false}
               defaultIndex={isMobile ? -1 : 10}
@@ -211,14 +210,15 @@ export function ChartAreaInteractive() {
               type="natural"
               fill="url(#fillForecast)"
               stroke="var(--color-forecast)"
-              stackId="a"
+              strokeWidth={2.5}
             />
             <Area
               dataKey="upper80"
               type="natural"
-              fill="url(#fillUpper80)"
+              fill="none"
               stroke="var(--color-upper80)"
-              stackId="a"
+              strokeWidth={2}
+              strokeDasharray="6 4"
             />
           </AreaChart>
         </ChartContainer>

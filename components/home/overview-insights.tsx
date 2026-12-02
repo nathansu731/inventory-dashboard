@@ -13,9 +13,11 @@ import {
   TableRow,
 } from "@/components/ui/table"
 import { buildReplenishmentRows, type ReplenishmentRiskTier, type ReplenishmentRow } from "@/lib/replenishments"
-import { buildForecastSeriesKey } from "@/lib/forecast-metadata"
+import { OverviewInsightDetails, type OverviewInsightDetail } from "./overview-insight-details"
+import { buildForecastSeriesKey, getForecastMetadata } from "@/lib/forecast-metadata"
 
 type SkuMetadata = {
+  sourceRunId?: string | null
   store?: string
   skuDesc?: string
   forecastMethod?: string
@@ -23,6 +25,7 @@ type SkuMetadata = {
 }
 
 type ForecastItem = {
+  sourceRunId?: string | null
   sku: string
   store?: string
   periods?: string[]
@@ -50,11 +53,12 @@ type ReplenishmentSignalItem = {
   avgDailyDemand?: number
   horizonDemand?: number
   onHand?: number
+  inventoryAsOf?: string | null
   onHandSource?: "provided" | "estimated" | "unknown"
   daysOfCover?: number | null
   predictedStockoutDate?: string | null
   reorderByDate?: string | null
-  recommendedReorderQty?: number
+  recommendedReorderQty?: number | null
   leadTimeDays?: number
   safetyStockDays?: number
   risk?: ReplenishmentRiskTier
@@ -75,7 +79,10 @@ type DemandSnapshotRow = {
   trend: string
 }
 
+type StockSignal = ReplenishmentRow & { sourceRunId?: string | null }
+
 type StockRiskRow = {
+  stock: StockSignal
   seriesKey: string
   label: string
   onHand: number
@@ -94,6 +101,7 @@ type ForecastQualityRow = {
 }
 
 type PriorityActionRow = {
+  detail: OverviewInsightDetail
   seriesKey: string
   label: string
   issueType: string
@@ -102,6 +110,7 @@ type PriorityActionRow = {
 }
 
 type SkuMetric = {
+  sourceRunId?: string | null
   seriesKey: string
   sku: string
   store: string
@@ -207,6 +216,7 @@ const computeSkuMetrics = (items: ForecastItem[]): SkuMetric[] => {
 
     return {
       seriesKey,
+      sourceRunId: item.sourceRunId,
       sku: item.sku,
       store,
       label: buildSeriesLabel(item.sku, store, hasMultiStore),
@@ -229,11 +239,12 @@ const mapSignalRows = (signalItems: ReplenishmentSignalItem[]): ReplenishmentRow
     avgDailyDemand: Number(item.avgDailyDemand ?? 0),
     horizonDemand: Number(item.horizonDemand ?? 0),
     estimatedOnHand: Number(item.onHand ?? 0),
+    inventoryAsOf: item.inventoryAsOf,
     onHandSource: item.onHandSource || "unknown",
     daysOfCover: typeof item.daysOfCover === "number" && Number.isFinite(item.daysOfCover) ? item.daysOfCover : null,
     predictedStockoutDate: item.predictedStockoutDate ?? null,
     reorderByDate: item.reorderByDate ?? null,
-    recommendedReorderQty: Number(item.recommendedReorderQty ?? 0),
+    recommendedReorderQty: item.recommendedReorderQty ?? null,
     leadTimeDays: Number(item.leadTimeDays ?? 0),
     safetyStockDays: Number(item.safetyStockDays ?? 0),
     risk: item.risk || "Healthy",
@@ -245,7 +256,7 @@ export function OverviewInsights() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [forecastItems, setForecastItems] = useState<ForecastItem[]>([])
-  const [replenishmentRows, setReplenishmentRows] = useState<ReplenishmentRow[]>([])
+  const [replenishmentRows, setReplenishmentRows] = useState<StockSignal[]>([])
   const [generatedAt, setGeneratedAt] = useState<string | null>(null)
   const [reportSummary, setReportSummary] = useState<ReportSummary | null>(null)
 
@@ -263,18 +274,22 @@ export function OverviewInsights() {
           fetchResult<ReportSummary>("/api/get-report-summary"),
         ])
 
-        setForecastItems(Array.isArray(forecastPayload?.items) ? forecastPayload.items : [])
+        const items = (Array.isArray(forecastPayload?.items) ? forecastPayload.items : []).map(item => ({
+          ...item,
+          sourceRunId: item.sourceRunId ?? getForecastMetadata(metadata ?? {}, item.sku, item.store || "Unknown")?.sourceRunId,
+        }))
+        setForecastItems(items)
         setGeneratedAt(signals?.generatedAt ?? null)
         setReportSummary(summary)
 
         const signalItems = Array.isArray(signals?.items) ? signals.items : []
-        if (signalItems.length > 0) {
-          setReplenishmentRows(mapSignalRows(signalItems))
-        } else if (metadata && dailyForecasts) {
-          setReplenishmentRows(buildReplenishmentRows(metadata, dailyForecasts, 30))
-        } else {
-          setReplenishmentRows([])
-        }
+        const stockRows = signalItems.length ? mapSignalRows(signalItems)
+          : metadata && dailyForecasts ? buildReplenishmentRows(metadata, dailyForecasts, 30) : []
+        const runBySeries = new Map(items.map(item => [buildForecastSeriesKey(item.sku, item.store || "Unknown"), item.sourceRunId]))
+        setReplenishmentRows(stockRows.map(row => ({
+          ...row,
+          sourceRunId: runBySeries.get(buildForecastSeriesKey(row.sku, row.store)) ?? getForecastMetadata(metadata ?? {}, row.sku, row.store)?.sourceRunId,
+        })))
       } catch {
         setError("Failed to load overview insights.")
       } finally {
@@ -304,9 +319,10 @@ export function OverviewInsights() {
   const stockRiskData = useMemo<StockRiskRow[]>(() => {
     const hasMultiStore = new Set(replenishmentRows.map((row) => row.store || "Unknown")).size > 1
     return replenishmentRows.slice(0, 10).map((row) => ({
+      stock: row,
       seriesKey: buildForecastSeriesKey(row.sku, row.store || "Unknown"),
       label: buildSeriesLabel(row.sku, row.store || "Unknown", hasMultiStore),
-      onHand: Math.round(row.estimatedOnHand),
+      onHand: row.estimatedOnHand,
       daysOfCover: row.daysOfCover === null ? null : Number(row.daysOfCover.toFixed(1)),
       stockoutDate: toDisplayDate(row.predictedStockoutDate),
       risk: normalizeRisk(row.risk),
@@ -343,11 +359,12 @@ export function OverviewInsights() {
         const severity: PriorityActionRow["severity"] =
           row.risk === "Critical" ? "Critical" : row.risk === "High" ? "High" : "Moderate"
         const recommendation =
-          row.recommendedReorderQty > 0
+          row.recommendedReorderQty !== null && row.recommendedReorderQty > 0
             ? `Order ${row.recommendedReorderQty.toLocaleString()} units and review lead time coverage.`
             : "Review reorder policy and monitor daily demand variance."
         return {
           seriesKey,
+          detail: { series: row, stock: row, forecast: highError ? metric : undefined },
           label: metric?.label || buildSeriesLabel(row.sku, row.store || "Unknown", true),
           issueType,
           severity,
@@ -361,6 +378,7 @@ export function OverviewInsights() {
       .slice(0, 4)
       .map((m) => ({
         seriesKey: m.seriesKey,
+        detail: { series: m, forecast: m },
         label: m.label,
         issueType: "High forecast error",
         severity: "Moderate" as const,
@@ -461,6 +479,7 @@ export function OverviewInsights() {
                   <TableHead className="text-right">Days of Cover</TableHead>
                   <TableHead>Estimated Stockout</TableHead>
                   <TableHead>Risk Level</TableHead>
+                  <TableHead className="text-right">Details</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -473,6 +492,7 @@ export function OverviewInsights() {
                     <TableCell>
                       <Badge variant={riskBadgeVariant(row.risk)}>{row.risk}</Badge>
                     </TableCell>
+                    <TableCell className="text-right"><OverviewInsightDetails title="Stock risk details" detail={{ series: row.stock, stock: row.stock }} /></TableCell>
                   </TableRow>
                 ))}
               </TableBody>
@@ -524,6 +544,7 @@ export function OverviewInsights() {
                   <TableHead>Issue Type</TableHead>
                   <TableHead>Severity</TableHead>
                   <TableHead>Recommended Action</TableHead>
+                  <TableHead className="text-right">Details</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -534,7 +555,8 @@ export function OverviewInsights() {
                     <TableCell>
                       <Badge variant={severityBadgeVariant(row.severity)}>{row.severity}</Badge>
                     </TableCell>
-                    <TableCell>{row.recommendation}</TableCell>
+                    <TableCell className="min-w-48 whitespace-normal">{row.recommendation}</TableCell>
+                    <TableCell className="text-right"><OverviewInsightDetails title={row.issueType} detail={row.detail} /></TableCell>
                   </TableRow>
                 ))}
               </TableBody>

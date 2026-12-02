@@ -113,7 +113,7 @@ type ReplenishmentSignalItem = {
     daysOfCover?: number | null
     horizonDemand?: number
     predictedStockoutDate?: string | null
-    recommendedReorderQty?: number
+    recommendedReorderQty?: number | null
     reorderByDate?: string | null
 }
 
@@ -138,7 +138,7 @@ type RiskRow = {
     risk: string
     daysOfCover: number | null
     horizonDemand: number
-    recommendedReorderQty: number
+    recommendedReorderQty: number | null
     predictedStockoutDate: string | null
     action: string
 }
@@ -420,7 +420,7 @@ export const Kpis = () => {
                         ? replenishment.daysOfCover
                         : null,
                     horizonDemand: toFiniteNumber(replenishment?.horizonDemand, 0),
-                    recommendedReorderQty: toFiniteNumber(replenishment?.recommendedReorderQty, 0),
+                    recommendedReorderQty: replenishment?.recommendedReorderQty ?? null,
                     predictedStockoutDate: replenishment?.predictedStockoutDate ?? null,
                     action: "Monitor only",
                 }

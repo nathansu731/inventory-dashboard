@@ -6,16 +6,16 @@ This document describes the current source-ingestion architecture used by ARK Fo
 
 The data-source layer exists to get forecast-compatible demand and inventory data into the app in a controlled, tenant-scoped way.
 
-The product currently supports two main ingestion patterns:
+The code has two ingestion patterns with different availability:
 - direct CSV upload from `/data-input`
-- connected-source extraction from Shopify, QuickBooks, BigCommerce, and Amazon
+- provider extraction implementations for Shopify, QuickBooks, BigCommerce, and Amazon, whose connection controls are disabled in the current picker
 
 Both paths are normalized toward the same canonical forecasting shape before forecast execution.
 
 ## Architectural Summary
 
 At a high level:
-1. A tenant admin chooses either file upload or a connected provider from `/data-input`.
+1. A user selects file upload in `/data-input`. The following provider steps describe the connector implementation when configured.
 2. Connected providers store credentials and configuration server-side.
 3. A source sync extracts provider data into a canonical normalized CSV plus summary metadata.
 4. The normalized file is stored in raw S3 under the tenant’s prefix.
@@ -43,7 +43,9 @@ This path:
 
 Optional fields such as `on_hand`, `price`, `holiday`, `promotion`, and open-status can be mapped from the uploaded file.
 
-The same upload accepts Xero and MYOB sales exports. `lib/accounting-exports.ts` detects a Xero `Invoices.csv` export or a MYOB AccountRight Item Sales `.txt` export by its header row and converts it in the browser into the canonical `date,sku,[store],quantity,price` CSV (daily totals per item, credit notes and returns netted, drafts/voids and lines without an item code dropped, duplicate invoices across files counted once). The converted file then follows the normal CSV path, so no backend change is involved. Raw exports may be up to 50MB; the converted CSV is still held to the 10MB upload limit. Each series gets a zero row on the export's last date so the forecaster's gap-filling covers the weeks after an item's last sale. Users can choose the store field (Xero tracking category or MYOB Location ID/Job/Category) and opt in to using line descriptions as SKUs; the controller re-runs the conversion when they do. Export columns apply to that upload only: the controller keeps the previous column mapping and saves that to tenant settings instead.
+The Xero/MYOB export guide starts collapsed and opens on request. The same upload accepts Xero invoice CSVs and MYOB AccountRight desktop Item Sales exports. The browser recognises the headers and writes daily sales by item and optional location. It filters ineligible transactions before matching invoice numbers across files. Repeated copies count once. Conflicting copies and multi-file transactions without a usable invoice number stop conversion. MYOB continuation lines inherit invoice status. The preview shows eligible net units and the units in the forecast history, including the effect of flooring a negative sales day at zero. Users can choose a tracking category or location field and explicitly opt into description-based codes.
+
+The combined accounting selection is capped at 50 MiB and the canonical CSV at 10 MiB. Shorter series receive a trailing zero on the last eligible sale date in the export. The chosen mapping applies to the run. Only an administrator explicitly saving defaults changes workspace mappings. R preserves item and location identifiers as text and retains unit history when a price is missing. A completed run links directly to its reorder shortlist. [Provider contracts and reconciliation cases](../../docs/accounting-exports.md)
 
 For standard CSVs, the Date column picker lets users choose the date column; the client renames it to `date` (the column the orchestrator and R runtime read) before upload.
 
@@ -66,7 +68,7 @@ Handled in:
 - `lib/data-source-sync.ts`
 - `lib/data-source-extraction.ts`
 
-Supported providers:
+Provider implementations behind the current UI gate:
 - Shopify
 - QuickBooks
 - BigCommerce
@@ -241,7 +243,7 @@ Key files:
 Important backend responsibilities:
 - validate forecast-start input
 - normalize plan/model/mode choices
-- queue local or direct forecast execution
+- queue distributed local work or single-worker global/scenario work
 - persist run metadata
 - expose artifact retrieval helpers for pages
 

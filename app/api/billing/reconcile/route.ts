@@ -9,7 +9,7 @@ import { getAuthenticatedApiContext, withAuthCookies } from "@/lib/server-auth"
 import { stripe } from "@/lib/stripe"
 
 export async function POST(request: Request) {
-  const { cookiesToSet, errorResponse, tenantRecord, tokenCtx } = await getAuthenticatedApiContext({ allowRestricted: true })
+  const { cookiesToSet, errorResponse, tenantRecord, tokenCtx } = await getAuthenticatedApiContext({ allowRestricted: true, requireAdmin: true })
   if (errorResponse) return errorResponse
   if (!tokenCtx || !tenantRecord) {
     return withAuthCookies(NextResponse.json({ error: "missing_tenant" }, { status: 403 }), cookiesToSet)

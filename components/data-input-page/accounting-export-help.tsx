@@ -23,7 +23,7 @@ const formatIsoDate = (value: string | null) => {
 
 const plural = (count: number, word: string) => `${count.toLocaleString("en-AU")} ${word}${count === 1 ? "" : "s"}`
 
-/** How-to-export steps. Opens and stands out the first time someone visits, until they close it or upload a file. */
+/** How-to-export steps. Starts collapsed. Highlight the instructions on a first visit until they are dismissed or a file is selected. */
 export const AccountingExportGuide = ({ hasUpload }: { hasUpload: boolean }) => {
   const [open, setOpen] = useState(false)
   const [isNew, setIsNew] = useState(false)
@@ -36,7 +36,6 @@ export const AccountingExportGuide = ({ hasUpload }: { hasUpload: boolean }) => 
         return
       }
       setIsNew(true)
-      setOpen(true)
     } catch {
       // Storage can be unavailable (private windows, blocked site data); the guide still works closed.
     }
@@ -49,7 +48,7 @@ export const AccountingExportGuide = ({ hasUpload }: { hasUpload: boolean }) => 
     try {
       window.localStorage.setItem(GUIDE_SEEN_KEY, "1")
     } catch {
-      // Ignore: only affects whether the guide opens by itself next time.
+      // The guide remains usable when the browser cannot save its first-visit indicator.
     }
   }
 
@@ -147,6 +146,11 @@ export const AccountingExportSummary = ({ summary, onOptionsChange }: Accounting
           {stats.storeCount > 0 ? ` · ${plural(stats.storeCount, "store")} from ${stats.storeSource}` : ""}
           {stats.firstDate ? ` · ${formatIsoDate(stats.firstDate)} to ${formatIsoDate(stats.lastDate)}` : ""}
           {` · ${plural(stats.outputRows, "daily row")}`}
+        </p>
+        <p className="text-muted-foreground">
+          Eligible invoice units after returns: {stats.eligibleNetUnits.toLocaleString("en-AU", { maximumFractionDigits: 6 })}.
+          {" "}Units in forecast history: {stats.forecastUnits.toLocaleString("en-AU", { maximumFractionDigits: 6 })}.
+          {stats.negativeDaysClamped > 0 && " A day with more returns than sales contributes zero demand."}
         </p>
         <p className="text-muted-foreground">
           Used {stats.linesUsed.toLocaleString("en-AU")} of {plural(stats.linesRead, "line")}

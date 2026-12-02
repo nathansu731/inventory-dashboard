@@ -1,5 +1,7 @@
 # Documentation Map
 
+Start with the [workspace handbook](../../docs/README.md) for cross-repository contracts, current product availability and release findings.
+
 This folder contains product and architecture documentation for the current ARK Forecasting application.
 
 ## Current Documents

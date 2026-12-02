@@ -27,14 +27,22 @@ export async function POST(req: NextRequest) {
     const lastName = formData.get("last_name");
     const email = formData.get("email");
     const password = formData.get("password");
+    const requestedPlan = formData.get("plan");
+    const signupPlan = requestedPlan === "launch" || requestedPlan === "professional" ? requestedPlan : "free";
+    const signupError = (error: string) => {
+        const target = new URL("/signup", req.url);
+        target.searchParams.set("error", error);
+        target.searchParams.set("plan", signupPlan);
+        return redirectAfterPost(target);
+    };
     const confirmPassword = formData.get("confirm_password");
 
     if (!firstName || !lastName || !email || !password || !confirmPassword) {
-        return redirectAfterPost(new URL("/signup?error=missing_fields", req.url));
+        return signupError("missing_fields");
     }
 
     if (password !== confirmPassword) {
-        return redirectAfterPost(new URL("/signup?error=password_mismatch", req.url));
+        return signupError("password_mismatch");
     }
 
     const clientId = process.env.COGNITO_CLIENT_ID || process.env.NEXT_PUBLIC_COGNITO_CLIENT_ID || "";
@@ -42,8 +50,8 @@ export async function POST(req: NextRequest) {
     const domain = process.env.NEXT_PUBLIC_COGNITO_DOMAIN || "";
     const region = process.env.COGNITO_REGION || resolveRegion(domain);
 
-    if (!clientId || !region) {
-        return redirectAfterPost(new URL("/signup?error=missing_config", req.url));
+    if (!clientId || !region || !process.env.TENANTS_TABLE) {
+        return signupError("missing_config");
     }
 
     const secretHash = clientSecret
@@ -86,6 +94,7 @@ export async function POST(req: NextRequest) {
                             name: `${normalizedFirstName} ${normalizedLastName}`.trim(),
                             primaryUserEmail: normalizedEmail,
                             isOnboardingUser: true,
+                            signupPlan,
                             status: "active",
                             plan: "free",
                             isOnFreePlan: true,
@@ -111,7 +120,7 @@ export async function POST(req: NextRequest) {
                     }),
                 );
             } catch {
-                // best-effort; do not block signup if DynamoDB write fails
+                return signupError("workspace_setup_failed");
             }
         }
         if (canSendTransactionalEmail()) {
@@ -163,6 +172,6 @@ export async function POST(req: NextRequest) {
         return redirectAfterPost(new URL(target, req.url));
     } catch (err) {
         const errorName = err instanceof Error ? err.name : "signup_failed";
-        return redirectAfterPost(new URL(`/signup?error=${encodeURIComponent(errorName)}`, req.url));
+        return signupError(errorName);
     }
 }

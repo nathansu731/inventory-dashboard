@@ -3,7 +3,7 @@ import { stripe } from "@/lib/stripe"
 import { getAuthenticatedApiContext } from "@/lib/server-auth"
 
 export async function POST(request: Request) {
-  const { idToken, cookiesToSet, errorResponse, tenantRecord } = await getAuthenticatedApiContext({ allowRestricted: true })
+  const { idToken, cookiesToSet, errorResponse, tenantRecord } = await getAuthenticatedApiContext({ allowRestricted: true, requireAdmin: true })
   if (errorResponse || !idToken) return errorResponse!
 
   let body: { customerId?: string; subscriptionId?: string; returnUrl?: string } = {}

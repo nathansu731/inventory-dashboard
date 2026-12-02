@@ -30,6 +30,8 @@ import {
     type SavedReportCriteria,
     type SavedReportSnapshot,
 } from "@/lib/saved-reports"
+import { ReportDownloadDialog } from "@/components/reports/report-download-dialog"
+import type { ReportRow } from "@/lib/report-downloads"
 import { useForecastCopilot } from "@/components/copilot/forecast-copilot-provider"
 
 type RunItem = {
@@ -52,33 +54,6 @@ type RunItem = {
     summary?: string | Record<string, unknown>
 }
 
-type ReportRow = {
-    runId: string
-    status: string
-    createdAt: string
-    createdAtRaw?: string
-    updatedAt: string
-    totalSkus: number | null
-    totalSeries: number | null
-    rowCount: number | null
-    period: string
-    model: string
-    mode: string
-    frequency: string
-    wmape: number | null
-    mae: number | null
-    rmse: number | null
-    validationWindows: number | null
-    highErrorSeries: number | null
-    worstSeriesWmape: number | null
-    assumptionsAffected: number | null
-    assumptionDelta: number | null
-    assumptionRevenueDelta: number | null
-    isScenario: boolean
-    parentRunId: string | null
-    scenarioLabel: string | null
-    editedCellCount: number | null
-}
 
 const parseJsonObject = (value: unknown): Record<string, unknown> | null => {
     let current = value
@@ -256,6 +231,7 @@ export const ReportsPage = () => {
     const [error, setError] = useState<string | null>(null)
     const [historyDays, setHistoryDays] = useState<number | null | undefined>(undefined)
     const [isSaving, setIsSaving] = useState(false)
+    const [exportRows, setExportRows] = useState<ReportRow[] | null>(null)
 
     const [criteria, setCriteria] = useState<SavedReportCriteria>(defaultSavedReportCriteria())
     const [reportName, setReportName] = useState("")
@@ -444,68 +420,6 @@ export const ReportsPage = () => {
         return () => setCopilotContext(null)
     }, [filteredRows, pathname, setCopilotContext])
 
-    const exportToCSV = () => {
-        if (filteredRows.length === 0) return
-
-        const headers = [
-            "Run ID",
-            "Status",
-            "Created At",
-            "Updated At",
-            "Scenario",
-            "Parent Run",
-            "Edited Cells",
-            "Total SKUs",
-            "Total Series",
-            "Rows",
-            "Data Period",
-            "Model",
-            "Mode",
-            "Frequency",
-            "WMAPE",
-            "MAE",
-            "RMSE",
-            "High Error Series",
-            "Assumption Points",
-            "Assumption Delta",
-            "Assumption Revenue Delta",
-        ]
-        const csvRows = filteredRows.map((r) => [
-            r.runId,
-            r.status,
-            r.createdAt,
-            r.updatedAt,
-            r.isScenario ? "yes" : "no",
-            r.parentRunId ?? "",
-            r.editedCellCount ?? "",
-            r.totalSkus ?? "",
-            r.totalSeries ?? "",
-            r.rowCount ?? "",
-            r.period,
-            r.model,
-            r.mode,
-            r.frequency,
-            r.wmape ?? "",
-            r.mae ?? "",
-            r.rmse ?? "",
-            r.highErrorSeries ?? "",
-            r.assumptionsAffected ?? "",
-            r.assumptionDelta ?? "",
-            r.assumptionRevenueDelta ?? "",
-        ])
-        const csv = [headers.join(","), ...csvRows.map((r) => r.map((value) => `"${String(value).replace(/"/g, '""')}"`).join(","))].join("\n")
-
-        const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" })
-        const url = URL.createObjectURL(blob)
-        const link = document.createElement("a")
-        link.href = url
-        link.setAttribute("download", `forecast-run-report-${format(new Date(), "yyyy-MM-dd")}.csv`)
-        document.body.appendChild(link)
-        link.click()
-        document.body.removeChild(link)
-        URL.revokeObjectURL(url)
-    }
-
     const handleSaveReport = async (saveAsNew = false) => {
         const enteredName = reportName.trim()
         const trimmedName = saveAsNew && activeReportId && enteredName === loadedReportName.trim()
@@ -656,7 +570,7 @@ export const ReportsPage = () => {
                             <Button variant="outline" size="icon" onClick={fetchRuns} disabled={isLoading} aria-label="Refresh">
                                 <RefreshCw className={`h-4 w-4 ${isLoading ? "animate-spin" : ""}`} />
                             </Button>
-                            <Button variant="outline" size="icon" onClick={exportToCSV} disabled={filteredRows.length === 0} aria-label="Export reports">
+                            <Button variant="outline" size="icon" onClick={() => setExportRows(filteredRows)} disabled={filteredRows.length === 0} aria-label="Export reports">
                                 <Download className="h-4 w-4" />
                             </Button>
                         </div>
@@ -802,6 +716,9 @@ export const ReportsPage = () => {
                 <div className="text-sm text-muted-foreground">
                     Showing {filteredRows.length} of {rows.length} runs
                 </div>
+                {exportRows && (
+                    <ReportDownloadDialog target={{ kind: "runs", rows: exportRows }} onClose={() => setExportRows(null)} />
+                )}
             </div>
         </div>
     )

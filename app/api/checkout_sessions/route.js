@@ -5,7 +5,7 @@ import { billingPlanForPriceId } from "@/lib/billing-sync";
 
 export async function POST(request) {
     try {
-        const { cookiesToSet, errorResponse, tenantRecord, tokenCtx } = await getAuthenticatedApiContext({ allowRestricted: true });
+        const { cookiesToSet, errorResponse, tenantRecord, tokenCtx } = await getAuthenticatedApiContext({ allowRestricted: true, requireAdmin: true });
         if (errorResponse) return errorResponse;
         if (!tenantRecord || !tokenCtx) {
             return withAuthCookies(NextResponse.json({ error: "missing_tenant" }, { status: 403 }), cookiesToSet);

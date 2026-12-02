@@ -24,6 +24,7 @@ export type ForecastRunSummary = {
 
 export type ForecastRunItem = {
   runId: string
+  originalFilename?: string | null
   tenantId: string
   snapshotId?: string | null
   parentRunId?: string | null

@@ -20,12 +20,12 @@ type DashboardMetricModalProps = {
 export const DashboardMetricModal = ({ insight, open, onOpenChange }: DashboardMetricModalProps) => {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-2xl">
+      <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-2xl">
         {insight ? (
           <>
-            <DialogHeader>
-              <DialogTitle className="flex items-center justify-between gap-3">
-                <span>{insight.title}</span>
+            <DialogHeader className="pr-8">
+              <DialogTitle className="flex flex-wrap items-center justify-between gap-2 text-left">
+                <span className="min-w-0 break-words">{insight.title}</span>
                 <Badge variant="outline" className="text-sm">{insight.value}</Badge>
               </DialogTitle>
             </DialogHeader>

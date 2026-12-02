@@ -11,7 +11,7 @@ export async function GET(request: Request) {
 
   const url = new URL(request.url)
   const rawHorizon = Number(url.searchParams.get("horizon") ?? 30)
-  const horizonDays = rawHorizon === 14 || rawHorizon === 60 ? rawHorizon : 30
+  const horizonDays = [7, 14, 21, 30, 60].includes(rawHorizon) ? rawHorizon : 30
   const runId = url.searchParams.get("runId")
 
   const mergedQuery = `
@@ -42,7 +42,7 @@ export async function GET(request: Request) {
   const dailyResult =
     typeof dailyPayload?.result === "string" ? JSON.parse(dailyPayload.result) : dailyPayload?.result
 
-  const mergedDailyRows = buildMergedDailyForecasts({ items: mergedResult?.items ?? [] }, horizonDays)
+  const mergedDailyRows = buildMergedDailyForecasts({ items: mergedResult?.items ?? [] }, Infinity)
   const mergedSeries = new Set(mergedDailyRows.map((row) => buildInventorySeriesKey(row.sku, row.store || "Unknown")))
   const artifactDailyRows = (Array.isArray(dailyResult) ? dailyResult : [])
     .filter((row): row is { sku: string; store?: string; date: string; forecast: number } =>
@@ -51,9 +51,9 @@ export async function GET(request: Request) {
     .filter((row) => !mergedSeries.has(buildInventorySeriesKey(row.sku, row.store || "Unknown")))
     .map((row) => ({ ...row, forecast: Number(row.forecast) }))
   const dailyRows = [...mergedDailyRows, ...artifactDailyRows]
-  const inventorySnapshot = await loadInventorySnapshot(tokenCtx.tenantId)
-  const inventoryBySeries = inventorySnapshot.rows.reduce<Record<string, { onHand: number; asOfDate?: string | null }>>((acc, row) => {
-    acc[buildInventorySeriesKey(row.sku, row.store)] = { onHand: row.onHand, asOfDate: row.asOfDate }
+  const inventorySnapshot = await loadInventorySnapshot(tokenCtx.tenantId, true)
+  const inventoryBySeries = inventorySnapshot.rows.reduce<Record<string, { onHand: number; asOfDate?: string | null; scope?: "sku_store" }>>((acc, row) => {
+    acc[buildInventorySeriesKey(row.sku, row.store)] = { onHand: row.onHand, asOfDate: row.asOfDate, scope: row.scope }
     return acc
   }, {})
   const replenishmentRows = buildReplenishmentRows(
@@ -73,6 +73,7 @@ export async function GET(request: Request) {
         totalSeries: replenishmentRows.length,
         providedCount,
         estimatedCount: Math.max(0, replenishmentRows.length - providedCount),
+        snapshotKey: inventorySnapshot.metadata?.s3Key ?? null,
         snapshotUploadedAt: inventorySnapshot.metadata?.uploadedAt || null,
         snapshotAsOfDate: inventorySnapshot.metadata?.asOfDate || null,
         sourceType: inventorySnapshot.metadata?.sourceType || null,
@@ -91,6 +92,11 @@ export async function GET(request: Request) {
         predictedStockoutDate: row.predictedStockoutDate,
         reorderByDate: row.reorderByDate,
         recommendedReorderQty: row.recommendedReorderQty,
+        forecastCutoff: row.forecastCutoff,
+        policySource: row.policySource,
+        inventoryAsOf: row.inventoryAsOf,
+        windowStart: row.windowStart,
+        windowEnd: row.windowEnd,
         leadTimeDays: row.leadTimeDays,
         safetyStockDays: row.safetyStockDays,
         risk: row.risk,

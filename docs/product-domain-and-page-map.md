@@ -62,7 +62,7 @@ Route:
 Main purpose:
 - bring forecast-compatible data into the system
 - configure forecasting defaults
-- connect and manage external sources
+- provide gated setup and management UI for external sources
 - preview the selected run's distinct-SKU usage against the workspace's remaining monthly allowance before uploading or starting a forecast
 
 Main sections:
@@ -85,8 +85,7 @@ Main frontend area:
 Route:
 - `/dashboard`
 
-Main purpose:
-- provide the high-level operational view of the latest run
+The dashboard shows the current portfolio, using the latest completed baseline for each SKU and store. It opens in Chart view with **Next 30 Days**, **All Stores** and **All Risk Levels** selected.
 
 Main sections:
 - top metric tiles
@@ -96,15 +95,14 @@ Main sections:
 - metric details modal
 - item detail modal
 
-Main frontend area:
-- `components/dashboard/*`
+How the filters work
 
-Primary data used:
-- `daily_forecasts.json`
-- `monthly_totals.json`
-- `report_summary.json`
-- `replenishment_signals.json`
-- notifications
+- The horizon is 7, 14, 21 or 30 calendar days, starting at the first available forecast date on or after today (UTC). For an entirely historical portfolio, it starts at the earliest available forecast date. Every store uses the same window. Missing dates stay missing, and a recorded zero counts as a zero-forecast day.
+- Store and risk select SKU/store pairs for the tiles, chart, table, SKU details and replenishment exceptions. High Risk includes Critical and High. Low Risk includes Healthy and Low. When a series lacks a replenishment signal, ABC classes A, B and C supply the existing High, Medium and Low fallback respectively. A series with neither signal nor class appears under All Risk Levels.
+- The two store selectors stay in sync. Table search narrows the rows and CSV export. **Reset Filters** clears the search and restores the three filter defaults in the current view.
+- **Total Series** counts matching SKU/store pairs. **Top Store Exposure** sums forecast units across those pairs per store. **Forecasting Accuracy** uses historical validation for the selected series, weighted by actual volume where available, with matched historical actuals and forecasts as a fallback. A selection without measurable accuracy displays a dash. Run notifications and the portfolio provenance badge describe the wider portfolio.
+
+The dashboard reads daily forecasts, SKU metadata, report validation and merged forecast values. It requests live replenishment signals for the chosen horizon at `/api/get-replenishment-signals?horizon=N`. The same endpoint also accepts 60 days for the replenishment shortlist. [Filter calculations](../lib/dashboard-view.ts) · [Dashboard controls](../components/dashboard/dashboard.tsx) · [Signals endpoint](../app/api/get-replenishment-signals/route.ts)
 
 ### 3. Overview
 
@@ -114,7 +112,9 @@ Route:
 Main purpose:
 - provide a broader executive overview and demand snapshot
 
-This is complementary to the dashboard and is more summary-oriented.
+In **Stock Risk** or **Priority Actions**, choose **View details** for the SKU and store. Stock details show the reason, on-hand quantity, days of cover and reorder guidance. Forecast-error details show the average error and bias for matching actual and forecast periods. Combined alerts show both. **Review replenishment** opens the shortlist with its SKU search and store filter. **Review forecast** selects the SKU and store in Forecast Navigator. Both links carry the portfolio series’ source run. Rows without run provenance show their available details and link to the general destination.
+
+**Total Forecast** plots forecast units in solid teal and the upper 80% bound in dashed amber, with light and dark variants and a matching legend and tooltip. Each line shows its own daily total. A date with a missing upper bound for a contributing series leaves a gap in the bound. [Overview controls](../components/home/overview-insight-details.tsx) · [Chart](../components/chart-area-interactive.tsx)
 
 ### 4. Forecasting Summary
 
@@ -221,10 +221,14 @@ Route:
 Main purpose:
 - convert forecast outputs and inventory position into replenishment actions
 - compare baseline and scenario run effects through the shared run selector
+- share a shortlist with its run, horizon, search, store and risk filters in the URL. Horizon choices are 14, 30 and 60 days, with 30 as the default.
 
 Main sections:
 - risk summary cards
-- coverage / inventory warning
+- stock coverage, a provider report guide and a direct link to the Inventory Snapshot tab
+- **Enter stock counts** searches all pairs from the selected run. **Add count** or **Update count** opens the row directly. The common date applies to entered quantities in this batch. A blank field keeps the old value.
+- `PATCH /api/inventory-snapshot` validates run membership, checks the stock version and merges exact SKU/store counts. A conflict keeps the draft and asks the user to reload the latest values. The shortlist updates after save.
+- Data Input can offer Xero, MYOB Business or AccountRight report instructions after success. The existing pre-upload export help stays collapsed. The CSV route replaces the entire active stock list.
 - SKU worklist
 - priority exceptions
 - detail dialog
@@ -246,6 +250,7 @@ Main purpose:
 - compare runs
 - inspect run quality and scenario history
 - save report definitions
+- choose **Export reports** to download the runs matching the active search, status, model and date filters. The file-type picker offers JSON, CSV and PDF. CSV keeps the run comparison columns, JSON contains structured run rows, and PDF shows the details and metrics for each run.
 
 Main sections:
 - report KPI cards
@@ -264,10 +269,12 @@ Route:
 Main purpose:
 - manage saved report definitions and report snapshots
 - open and update an existing definition, save a working report as a new definition, or duplicate a library entry
-- download a saved definition and snapshot as JSON, CSV, or PDF
+- choose **Download** on a row or **Download (n)** after selecting reports. Both open the same file-type picker as the report builder. A bulk download includes all checked reports in one file, including selections hidden by a subsequent search.
+- Each saved-report export contains criteria and the captured snapshot. A single-row JSON download returns a definition object. Bulk JSON returns an array even for one selection. CSV has one row per definition, and each definition starts on a new PDF page.
 
 Main frontend area:
 - `components/saved-reports/*`
+- [Shared file-type picker](../components/reports/report-download-dialog.tsx) and [file generation](../lib/report-downloads.ts)
 
 ### 12. Notifications
 
@@ -303,13 +310,13 @@ Route:
 Main purpose:
 - show Free or paid plan state, monthly SKU-run usage, seat/store/history allowances, billing actions, and upgrade/change-plan behavior
 
+The shared header shows the Free allowance and **View Plans** only when the latest successful response from `/api/auth/me` explicitly sets `is_on_free_plan` to true. Both controls stay hidden while the profile loads or refreshes, and when a request fails. [Site header](../components/site-header.tsx)
+
 ### 15. Profile
 
-Route:
-- `/profile`
+Route: `/profile`
 
-Main purpose:
-- personal account management, password, MFA, access details, and tokens
+Displays support-access, MFA, personal token, profile and password controls. Several controls are local UI or have no submit action. The working login recovery path is under `/reset-password`. Verify end-to-end behaviour before advertising these profile capabilities.
 
 ### 16. Help Center
 

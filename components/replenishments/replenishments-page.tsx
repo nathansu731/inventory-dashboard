@@ -1,8 +1,11 @@
 "use client"
 
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import Link from "next/link"
-import { usePathname, useRouter, useSearchParams } from "next/navigation"
+import { StockReportGuide } from "./stock-report-guide"
+import { StockCountEditor } from "./stock-count-editor"
+import { stockReportForRun } from "@/lib/stock-report-guide"
+import { usePathname, useSearchParams } from "next/navigation"
 import {
   AlertTriangle,
   CalendarClock,
@@ -18,6 +21,7 @@ import {
   type ReplenishmentRiskTier,
   type ReplenishmentRow,
   summarizeReplenishment,
+  purchasingCsv,
 } from "@/lib/replenishments"
 import {
   matchesReplenishmentPreset,
@@ -63,7 +67,12 @@ type ReplenishmentSignalItem = {
   daysOfCover?: number | null
   predictedStockoutDate?: string | null
   reorderByDate?: string | null
-  recommendedReorderQty?: number
+  recommendedReorderQty?: number | null
+  policySource?: string
+  inventoryAsOf?: string | null
+  forecastCutoff?: string | null
+  windowStart?: string | null
+  windowEnd?: string | null
   leadTimeDays?: number
   safetyStockDays?: number
   risk?: ReplenishmentRiskTier
@@ -77,6 +86,7 @@ type ReplenishmentSignalResult = {
     totalSeries?: number
     providedCount?: number
     estimatedCount?: number
+    snapshotKey?: string | null
     snapshotUploadedAt?: string | null
     snapshotAsOfDate?: string | null
     sourceType?: string | null
@@ -84,7 +94,7 @@ type ReplenishmentSignalResult = {
   items?: ReplenishmentSignalItem[]
 }
 
-const formatNumber = (value: number) => value.toLocaleString()
+const formatNumber = (value: number | null) => value === null ? "—" : value.toLocaleString()
 
 const formatDate = (value: string | null) => {
   if (!value) return "N/A"
@@ -100,104 +110,72 @@ const riskClassName = (risk: ReplenishmentRiskTier) => {
   return "bg-green-100 text-green-800 border-green-200"
 }
 
+const replaceFilter = (name: "q" | "runId" | "store" | "risk" | "horizon" | "stock", value: string | null) => {
+  const url = new URL(window.location.href)
+  if (url.searchParams.get(name) === value) return
+  if (value === null) url.searchParams.delete(name)
+  else url.searchParams.set(name, value)
+  window.history.replaceState(null, "", url)
+}
+
 export const ReplenishmentsPage = () => {
-  const router = useRouter()
   const pathname = usePathname()
   const searchParams = useSearchParams()
   const { setCopilotContext } = useForecastCopilot()
-
-  const initialQuery = searchParams.get("q") ?? ""
-  const initialRunId = searchParams.get("runId") ?? ""
-  const initialStore = searchParams.get("store") ?? "all"
-  const riskParam = searchParams.get("risk")
-  const initialRisk: "all" | ReplenishmentRiskTier =
-    riskParam === "Critical" || riskParam === "High" || riskParam === "Medium" || riskParam === "Healthy"
-      ? riskParam
-      : "all"
-  const horizonParam = searchParams.get("horizon")
-  const initialHorizon: "14" | "30" | "60" =
-    horizonParam === "14" || horizonParam === "60" ? horizonParam : "30"
-
-  const [rows, setRows] = useState<ReplenishmentRow[]>([])
   const [runs, setRuns] = useState<ForecastRunOption[]>([])
-  const [selectedRunId, setSelectedRunId] = useState(initialRunId)
+
+  const requestedRunId = searchParams.get("runId")
+  const selectedRunId = requestedRunId || selectDefaultForecastRun(runs)?.runId || ""
+  const searchTerm = searchParams.get("q") ?? ""
+  const selectedStore = searchParams.get("store") || "all"
+  const risk = searchParams.get("risk")
+  const selectedRisk = risk === "Critical" || risk === "High" || risk === "Medium" || risk === "Healthy" ? risk : "all"
+  const horizon = searchParams.get("horizon")
+  const horizonDays = horizon === "14" || horizon === "60" ? horizon : "30"
+
+  const countOpener = useRef<HTMLElement | null>(null)
+  const stockAction = searchParams.get("stock")
+  const [stockRevision, setStockRevision] = useState(0)
+  const [stockNotice, setStockNotice] = useState<{ runId: string; count: number } | null>(null)
+  const [rows, setRows] = useState<ReplenishmentRow[]>([])
+  const [loadedRunId, setLoadedRunId] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
-  const [searchTerm, setSearchTerm] = useState(initialQuery)
-  const [selectedStore, setSelectedStore] = useState(initialStore)
-  const [selectedRisk, setSelectedRisk] = useState<"all" | ReplenishmentRiskTier>(initialRisk)
-  const [horizonDays, setHorizonDays] = useState<"14" | "30" | "60">(initialHorizon)
   const [selectedPreset, setSelectedPreset] = useState<ReplenishmentExceptionPreset>("all")
   const [selectedRow, setSelectedRow] = useState<ReplenishmentRow | null>(null)
   const [inventoryCoverage, setInventoryCoverage] = useState<ReplenishmentSignalResult["inventoryCoverage"] | null>(null)
 
   useEffect(() => {
-    const loadRuns = async () => {
-      const nextRuns = await fetchForecastRuns(25)
-      setRuns(nextRuns)
-      const defaultRun = selectDefaultForecastRun(nextRuns)
-      if (!selectedRunId && defaultRun?.runId) setSelectedRunId(defaultRun.runId)
+    let active = true
+    void fetchForecastRuns(25).then((nextRuns) => {
+      if (active) setRuns(nextRuns)
+    }).catch(() => {
+      // An explicitly selected run can still be reviewed if the run list is unavailable.
+    })
+    return () => { active = false }
+  }, [])
+
+  useEffect(() => {
+    if (!requestedRunId && selectedRunId && !new URLSearchParams(window.location.search).get("runId")) {
+      replaceFilter("runId", selectedRunId)
     }
-    void loadRuns()
-  }, [selectedRunId])
+  }, [requestedRunId, selectedRunId])
 
   useEffect(() => {
-    const nextQuery = searchParams.get("q") ?? ""
-    const nextRunId = searchParams.get("runId") ?? ""
-    const nextStore = searchParams.get("store") ?? "all"
-    const nextRiskParam = searchParams.get("risk")
-    const nextRisk: "all" | ReplenishmentRiskTier =
-      nextRiskParam === "Critical" || nextRiskParam === "High" || nextRiskParam === "Medium" || nextRiskParam === "Healthy"
-        ? nextRiskParam
-        : "all"
-    const nextHorizonParam = searchParams.get("horizon")
-    const nextHorizon: "14" | "30" | "60" =
-      nextHorizonParam === "14" || nextHorizonParam === "60" ? nextHorizonParam : "30"
-
-    if (nextQuery !== searchTerm) setSearchTerm(nextQuery)
-    if (nextRunId && nextRunId !== selectedRunId) setSelectedRunId(nextRunId)
-    if (nextStore !== selectedStore) setSelectedStore(nextStore)
-    if (nextRisk !== selectedRisk) setSelectedRisk(nextRisk)
-    if (nextHorizon !== horizonDays) setHorizonDays(nextHorizon)
-  }, [searchParams, searchTerm, selectedRunId, selectedStore, selectedRisk, horizonDays])
-
-  useEffect(() => {
-    const params = new URLSearchParams(searchParams.toString())
-
-    if (searchTerm.trim()) params.set("q", searchTerm.trim())
-    else params.delete("q")
-
-    if (selectedStore !== "all") params.set("store", selectedStore)
-    else params.delete("store")
-
-    if (selectedRisk !== "all") params.set("risk", selectedRisk)
-    else params.delete("risk")
-
-    if (horizonDays !== "30") params.set("horizon", horizonDays)
-    else params.delete("horizon")
-
-    if (selectedRunId) params.set("runId", selectedRunId)
-    else params.delete("runId")
-
-    const nextQueryString = params.toString()
-    const currentQueryString = searchParams.toString()
-    if (nextQueryString !== currentQueryString) {
-      router.replace(nextQueryString ? `${pathname}?${nextQueryString}` : pathname, { scroll: false })
-    }
-  }, [searchTerm, selectedStore, selectedRisk, horizonDays, selectedRunId, searchParams, router, pathname])
-
-  useEffect(() => {
+    const controller = new AbortController()
+    const { signal } = controller
     const load = async () => {
       setLoading(true)
       setError(null)
 
       try {
         const [signals, metadata, dailyForecasts] = await Promise.all([
-          fetchForecastResult<ReplenishmentSignalResult>(buildRunScopedUrl(`/api/get-replenishment-signals?horizon=${horizonDays}`, selectedRunId)),
-          fetchForecastResult<Record<string, SkuMetadata>>(buildRunScopedUrl("/api/get-skus-metadata", selectedRunId)),
-          fetchForecastResult<DailyForecast[]>(buildRunScopedUrl("/api/get-daily-forecasts", selectedRunId)),
+          fetchForecastResult<ReplenishmentSignalResult>(buildRunScopedUrl(`/api/get-replenishment-signals?horizon=${horizonDays}`, selectedRunId), signal),
+          fetchForecastResult<Record<string, SkuMetadata>>(buildRunScopedUrl("/api/get-skus-metadata", selectedRunId), signal),
+          fetchForecastResult<DailyForecast[]>(buildRunScopedUrl("/api/get-daily-forecasts", selectedRunId), signal),
         ])
 
+        if (signal.aborted) return
         const signalItems = Array.isArray(signals?.items) ? signals.items : []
         if (signalItems.length > 0) {
           const mappedRows: ReplenishmentRow[] = signalItems.map((item) => ({
@@ -213,7 +191,9 @@ export const ReplenishmentsPage = () => {
             daysOfCover: typeof item.daysOfCover === "number" && Number.isFinite(item.daysOfCover) ? item.daysOfCover : null,
             predictedStockoutDate: item.predictedStockoutDate ?? null,
             reorderByDate: item.reorderByDate ?? null,
-            recommendedReorderQty: Number(item.recommendedReorderQty ?? 0),
+            recommendedReorderQty: item.recommendedReorderQty ?? null,
+            policySource: item.policySource, inventoryAsOf: item.inventoryAsOf, forecastCutoff: item.forecastCutoff,
+            windowStart: item.windowStart, windowEnd: item.windowEnd,
             leadTimeDays: Number(item.leadTimeDays ?? 0),
             safetyStockDays: Number(item.safetyStockDays ?? 0),
             risk: item.risk || "Healthy",
@@ -231,14 +211,13 @@ export const ReplenishmentsPage = () => {
           })
           setRows(sortedRows)
           setInventoryCoverage(signals?.inventoryCoverage || null)
-          setLoading(false)
           return
         }
 
         if (!metadata || !dailyForecasts) {
           setRows([])
+          setInventoryCoverage(null)
           setError("Could not load replenishment data.")
-          setLoading(false)
           return
         }
 
@@ -246,15 +225,21 @@ export const ReplenishmentsPage = () => {
         setRows(computedRows)
         setInventoryCoverage(null)
       } catch {
+        if (signal.aborted) return
         setRows([])
+        setInventoryCoverage(null)
         setError("Could not load replenishment data.")
       } finally {
-        setLoading(false)
+        if (!signal.aborted) {
+          setLoadedRunId(selectedRunId)
+          setLoading(false)
+        }
       }
     }
 
     void load()
-  }, [horizonDays, selectedRunId])
+    return () => controller.abort()
+  }, [horizonDays, selectedRunId, stockRevision])
 
   const stores = useMemo(() => {
     const values = new Set<string>()
@@ -263,10 +248,10 @@ export const ReplenishmentsPage = () => {
   }, [rows])
 
   useEffect(() => {
-    if (selectedStore !== "all" && stores.length > 0 && !stores.includes(selectedStore)) {
-      setSelectedStore("all")
+    if (loadedRunId === selectedRunId && selectedStore !== "all" && stores.length > 0 && !stores.includes(selectedStore)) {
+      replaceFilter("store", null)
     }
-  }, [stores, selectedStore])
+  }, [stores, selectedStore, loadedRunId, selectedRunId])
 
   const filteredRows = useMemo(() => {
     return rows.filter((row) => {
@@ -319,9 +304,32 @@ export const ReplenishmentsPage = () => {
     [filteredRows]
   )
 
+  const exportShortlist = () => {
+    const url = URL.createObjectURL(new Blob([purchasingCsv(filteredRows)], { type: "text/csv;charset=utf-8" }))
+    const link = document.createElement("a")
+    link.href = url
+    link.download = "reorder-shortlist-" + new Date().toISOString().slice(0, 10) + ".csv"
+    link.click()
+    setTimeout(() => URL.revokeObjectURL(url), 1000)
+  }
+
+  const selectedRun = runs.find(run => run.runId === selectedRunId)
+  const reportProvider = stockReportForRun(selectedRunId, selectedRun?.originalFilename)
+  const stockReady = Boolean(selectedRunId && selectedRunId === loadedRunId && rows.length)
+  const uploadHref = buildRunScopedUrl("/data-input?tab=inventory-snapshot", selectedRunId)
+  const openCounts = (seriesKey?: string) => {
+    countOpener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    replaceFilter("stock", seriesKey ? "pair:" + seriesKey : "enter")
+  }
+  const restoreCountFocus = () => {
+    const opener = countOpener.current
+    const target = opener?.isConnected ? opener : document.getElementById("enter-stock-counts")
+    target?.focus()
+  }
+
   const topSuggestions = useMemo(() => {
     return filteredRows
-      .filter((row) => row.risk !== "Healthy" && row.recommendedReorderQty > 0)
+      .filter((row) => row.risk !== "Healthy" && row.recommendedReorderQty !== null && row.recommendedReorderQty > 0)
       .slice(0, 5)
   }, [filteredRows])
 
@@ -335,7 +343,7 @@ export const ReplenishmentsPage = () => {
               Advisory-only stock outage visibility based on forecast demand. Automated purchasing is not enabled.
             </p>
           </div>
-          <ForecastRunSelector runs={runs} value={selectedRunId} onValueChange={setSelectedRunId} />
+          <ForecastRunSelector runs={runs} value={selectedRunId} onValueChange={(value) => replaceFilter("runId", value)} />
         </div>
 
         <Card className="border-blue-100 bg-blue-50/70 py-0">
@@ -343,18 +351,37 @@ export const ReplenishmentsPage = () => {
             <div className="flex items-start gap-2">
               <CircleAlert className="mt-0.5 h-4 w-4 shrink-0" />
               <p>
-                {providedInventoryCount > 0 && estimatedInventoryCount === 0
+                {loading ? "Loading stock coverage…" : providedInventoryCount > 0 && estimatedInventoryCount === 0
                   ? "Inventory snapshot is connected for all forecasted SKU-location pairs. Replenishment signals are based on provided stock-on-hand and forecast demand."
                   : providedInventoryCount > 0
                     ? `Inventory snapshot covers ${providedInventoryCount} SKU-location pairs. ${estimatedInventoryCount} pair(s) still use forecast-derived stock estimates.`
-                    : "No inventory snapshot is connected for this tenant yet. Replenishment uses forecast-derived stock estimates until stock-on-hand is uploaded."}
+                    : "No recorded counts match these forecast items. Enter stock on hand or upload a stock CSV to check what to reorder."}
               </p>
             </div>
-            <Button asChild size="sm" className="bg-blue-600 text-white hover:bg-blue-700">
-              <Link href="/data-input">Upload Data</Link>
-            </Button>
+            <div className="flex shrink-0 flex-wrap gap-2">
+              <Button id="enter-stock-counts" size="sm" disabled={!stockReady || loading} onClick={() => openCounts()}>Enter stock counts</Button>
+              <Button variant="outline" asChild size="sm"><Link href={uploadHref}>Upload stock CSV</Link></Button>
+              <StockReportGuide key={selectedRunId} runId={selectedRunId} provider={reportProvider}
+                autoOpen={Boolean(selectedRun?.status === "DONE" && !selectedRun.isScenario && !stockAction)}
+                onEnter={() => openCounts()} />
+            </div>
           </CardContent>
         </Card>
+
+        {stockNotice?.runId === selectedRunId && <p role="status" className="text-sm font-medium text-emerald-800">
+          Saved {stockNotice.count} stock {stockNotice.count === 1 ? "count" : "counts"}.
+          {loading ? " Updating shortlist…" : error || !inventoryCoverage ? " Reload the shortlist to check the latest stock." : " Shortlist updated."}
+        </p>}
+        {selectedRunId && loadedRunId === selectedRunId && (stockAction === "enter" || stockAction?.startsWith("pair:")) &&
+          <StockCountEditor key={selectedRunId + stockAction} runId={selectedRunId} rows={rows}
+            restoreFocus={restoreCountFocus} singleKey={stockAction === "enter" ? null : stockAction.slice(5)} loading={loading}
+            snapshotKey={inventoryCoverage?.snapshotKey} onClose={() => replaceFilter("stock", null)}
+            onRefresh={() => setStockRevision(value => value + 1)} onSaved={count => {
+              replaceFilter("stock", null)
+              setSelectedRow(null)
+              setStockNotice({ runId: selectedRunId, count })
+              setStockRevision(value => value + 1)
+            }} />}
 
         <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
           <Card className="gap-2 py-2">
@@ -419,7 +446,8 @@ export const ReplenishmentsPage = () => {
             <CardHeader className="space-y-4">
               <div>
                 <CardTitle className="text-lg">SKU Worklist</CardTitle>
-                <CardDescription>Prioritized by risk severity, reorder urgency, and projected stockout timing.</CardDescription>
+                <CardDescription>Quantities require a dated stock count and forecast coverage for the lead time and safety buffer. Reconcile incoming orders before purchasing.</CardDescription>
+                <Button className="mt-3" variant="outline" disabled={loading || !filteredRows.some((row) => (row.recommendedReorderQty ?? 0) > 0)} onClick={exportShortlist}>Export reorder shortlist (CSV)</Button>
               </div>
               <div className="grid gap-3 md:grid-cols-4">
                 <div className="md:col-span-2">
@@ -433,11 +461,11 @@ export const ReplenishmentsPage = () => {
                       placeholder="Search SKU or description"
                       className="pl-9"
                       value={searchTerm}
-                      onChange={(event) => setSearchTerm(event.target.value)}
+                      onChange={(event) => replaceFilter("q", event.target.value || null)}
                     />
                   </div>
                 </div>
-                <Select value={selectedStore} onValueChange={setSelectedStore}>
+                <Select value={selectedStore} onValueChange={(value) => replaceFilter("store", value === "all" ? null : value)}>
                   <SelectTrigger>
                     <SelectValue placeholder="Store" />
                   </SelectTrigger>
@@ -452,7 +480,7 @@ export const ReplenishmentsPage = () => {
                 </Select>
                 <Select
                   value={selectedRisk}
-                  onValueChange={(value: "all" | ReplenishmentRiskTier) => setSelectedRisk(value)}
+                  onValueChange={(value) => replaceFilter("risk", value === "all" ? null : value)}
                 >
                   <SelectTrigger>
                     <SelectValue placeholder="Risk" />
@@ -467,9 +495,9 @@ export const ReplenishmentsPage = () => {
                 </Select>
               </div>
               <div className="w-full md:w-60">
-                <Label className="mb-2 block text-xs text-muted-foreground">Forecast Horizon</Label>
-                <Select value={horizonDays} onValueChange={(value: "14" | "30" | "60") => setHorizonDays(value)}>
-                  <SelectTrigger>
+                <Label htmlFor="replenishment-horizon" className="mb-2 block text-xs text-muted-foreground">Forecast Horizon</Label>
+                <Select value={horizonDays} onValueChange={(value) => replaceFilter("horizon", value === "30" ? null : value)}>
+                  <SelectTrigger id="replenishment-horizon">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -520,6 +548,10 @@ export const ReplenishmentsPage = () => {
                             {row.onHandSource === "estimated" && (
                               <span className="ml-1 text-[10px] text-muted-foreground">(est.)</span>
                             )}
+                            <button type="button" className="block ml-auto text-xs font-medium text-primary underline underline-offset-2"
+                              aria-label={`Enter on-hand count for ${row.sku} at ${row.store}`} onClick={() => openCounts(row.seriesKey)}>
+                              {row.onHandSource === "provided" ? "Update count" : "Add count"}
+                            </button>
                           </TableCell>
                           <TableCell className="text-right align-top">{row.daysOfCover === null ? "--" : row.daysOfCover.toFixed(1)}</TableCell>
                           <TableCell className="align-top">{formatDate(row.predictedStockoutDate)}</TableCell>
@@ -617,9 +649,9 @@ export const ReplenishmentsPage = () => {
                 </div>
                 <div className="rounded-md border p-3">
                   <div className="mb-1 text-xs text-muted-foreground">Recommended reorder quantity</div>
-                  <div className="text-base font-semibold">{formatNumber(selectedRow.recommendedReorderQty)} units</div>
+                  <div className="text-base font-semibold">{selectedRow.recommendedReorderQty === null ? "Awaiting inputs" : formatNumber(selectedRow.recommendedReorderQty) + " units"}</div>
                   <p className="mt-1 text-xs text-muted-foreground">
-                    Based on {selectedRow.leadTimeDays}d lead time + {selectedRow.safetyStockDays}d safety stock.
+                    {selectedRow.leadTimeDays} days lead time and {selectedRow.safetyStockDays} days safety stock. {selectedRow.policySource}. Stock as of {selectedRow.inventoryAsOf || "unknown"}. Forecast cutoff {selectedRow.forecastCutoff || "unknown"}. Demand window {selectedRow.windowStart || "unknown"} to {selectedRow.windowEnd || "unknown"}.
                   </p>
                 </div>
                 <div className="rounded-md border p-3">

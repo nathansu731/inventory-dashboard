@@ -1,6 +1,9 @@
 "use client"
 
 import Link from "next/link"
+import { useRouter, useSearchParams } from "next/navigation"
+import { StockReportGuide } from "@/components/replenishments/stock-report-guide"
+import { rememberedStockReport, stockReportForRun } from "@/lib/stock-report-guide"
 import { ChevronDown } from "lucide-react"
 import { useCallback, useState } from "react"
 import { DataSourceSelection } from "@/components/data-input-page/data-source-selection"
@@ -25,6 +28,28 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 
 export const DataInputPage = () => {
   const vm = useDataInputController()
+  const params = useSearchParams()
+  const router = useRouter()
+  const stockTab = params.get("tab") === "inventory-snapshot"
+  const returnRunId = params.get("runId")
+  const changeTab = (tab: string, runId?: string) => {
+    const url = new URL(window.location.href)
+    if (tab === "inventory-snapshot") url.searchParams.set("tab", tab)
+    else url.searchParams.delete("tab")
+    if (runId) url.searchParams.set("runId", runId)
+    window.history.replaceState(null, "", url)
+  }
+  const trackedRun = vm.runStatus
+    ? vm.recentRuns.find(run => run.runId === vm.runStatus?.runId)
+    : vm.recentRuns.find(run => run.status === "DONE" && rememberedStockReport(run.runId))
+  const guideRunId = vm.runStatus?.runId || trackedRun?.runId || ""
+  const guideProvider = vm.runStatus?.stockReportProvider !== undefined ? vm.runStatus.stockReportProvider : stockReportForRun(guideRunId, trackedRun?.originalFilename)
+  const terminalStatus = [vm.runStatus?.status, trackedRun?.status].find(status =>
+    status && ["DONE", "FAILED", "CANCELLED"].includes(status))
+  const displayedStatus = vm.runStatus && terminalStatus ? { ...vm.runStatus, status: terminalStatus } : vm.runStatus
+  const visibleRuns = terminalStatus && vm.runStatus?.runId
+    ? vm.recentRuns.map(run => run.runId === vm.runStatus?.runId ? { ...run, status: terminalStatus } : run)
+    : vm.recentRuns
   const [advancedOpen, setAdvancedOpen] = useState(false)
   const [highlightedSection, setHighlightedSection] = useState<string | null>(null)
   const [assumptionsOpen, setAssumptionsOpen] = useState(false)
@@ -131,7 +156,7 @@ export const DataInputPage = () => {
             onDisconnect={vm.handleDisconnect}
           />
           <div id="assistant-input-data" className={`space-y-6 ${highlightClass("assistant-input-data")}`}>
-            <Tabs defaultValue="file-upload" className="w-full">
+            <Tabs value={stockTab ? "inventory-snapshot" : "file-upload"} onValueChange={tab => changeTab(tab)} className="w-full">
               <TabsList className="grid w-full grid-cols-2">
                 <TabsTrigger value="file-upload">File Upload</TabsTrigger>
                 <TabsTrigger value="inventory-snapshot">Inventory Snapshot</TabsTrigger>
@@ -142,6 +167,8 @@ export const DataInputPage = () => {
                   handleFileDrop={vm.handleFileDrop}
                   uploadedFile={vm.uploadedFile}
                   accountingExportImport={vm.accountingExportImport}
+                  stockReportProvider={vm.stockReportProvider}
+                  selectStockReportProvider={vm.selectStockReportProvider}
                   updateAccountingExportOptions={vm.updateAccountingExportOptions}
                   isProcessing={vm.isProcessing}
                   uploadProgress={vm.uploadProgress}
@@ -156,6 +183,9 @@ export const DataInputPage = () => {
                   inventoryStatus={vm.inventoryStatus}
                   inventoryActionMessage={vm.inventoryActionMessage}
                 />
+                {returnRunId && <Button asChild variant="outline" className="mt-3">
+                  <Link href={"/replenishments?runId=" + encodeURIComponent(returnRunId)}>Return to this shortlist</Link>
+                </Button>}
               </TabsContent>
             </Tabs>
           </div>
@@ -249,9 +279,13 @@ export const DataInputPage = () => {
           </div>
         </details>
 
-        {vm.runStatus && !vm.recentRuns.some(
+        {displayedStatus && !visibleRuns.some(
           (run) => run.runId === vm.runStatus?.runId && ["QUEUED", "DISPATCHING", "RUNNING"].includes(String(run.status || "").toUpperCase())
-        ) && <ForecastRunStatusSection runStatus={vm.runStatus} />}
+        ) && <ForecastRunStatusSection runStatus={displayedStatus} />}
+
+        {terminalStatus === "DONE" && guideRunId && guideProvider && <StockReportGuide key={guideRunId} runId={guideRunId} provider={guideProvider}
+          autoOpen={!stockTab} onEnter={() => router.push("/replenishments?stock=enter&runId=" + encodeURIComponent(guideRunId))}
+          onUpload={() => { changeTab("inventory-snapshot", guideRunId); focusSection("assistant-input-data") }} />}
 
         {vm.isSubmittingForecast && !vm.runStatus?.runId && (
           <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900" role="status">
@@ -260,7 +294,7 @@ export const DataInputPage = () => {
         )}
 
         <ActiveForecastRunsPanel
-          runs={vm.recentRuns}
+          runs={visibleRuns}
           isLoading={vm.isRecentRunsLoading}
           canCancel={vm.canCancelStaleRuns}
           cancellingRunId={vm.cancellingRunId}
@@ -392,6 +426,9 @@ export const DataInputPage = () => {
             </div>
           ) : null}
           <DialogFooter>
+            {vm.pageErrorDetails?.code === "DESCRIPTION_SKUS_AVAILABLE" && (
+              <Button onClick={vm.retryWithDescriptionSkus}>Preview with descriptions as SKUs</Button>
+            )}
             <Button variant="outline" onClick={vm.clearPageError}>
               Close
             </Button>

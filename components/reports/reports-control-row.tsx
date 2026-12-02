@@ -48,10 +48,10 @@ type ReportsControlRowProps = {
     handleFilterToggle: (column: keyof ColumnFilters, value: string) => void;
     selectedColumns: SelectedColumns;
     handleColumnToggle: (column: keyof SelectedColumns) => void;
-    exportToCSV: () => void;
+    onExport: () => void;
 }
 
-export const ReportsControlRow = ({date, setDate, filterOpen, setFilterOpen, columnFilters, uniqueValues, handleFilterToggle, selectedColumns, handleColumnToggle, exportToCSV}: ReportsControlRowProps) => {
+export const ReportsControlRow = ({date, setDate, filterOpen, setFilterOpen, columnFilters, uniqueValues, handleFilterToggle, selectedColumns, handleColumnToggle, onExport}: ReportsControlRowProps) => {
     return (
         <div className="flex flex-col lg:flex-row gap-4 items-start lg:items-start justify-between mb-6">
             <div className="flex flex-wrap gap-4 items-center">
@@ -351,7 +351,7 @@ export const ReportsControlRow = ({date, setDate, filterOpen, setFilterOpen, col
 
             {/* Right-aligned Action Buttons */}
             <div className="flex gap-2">
-                <Button variant="outline" size="sm" onClick={exportToCSV}>
+                <Button variant="outline" size="sm" onClick={onExport}>
                     <Download className="mr-2 h-4 w-4"/>
                     Export
                 </Button>

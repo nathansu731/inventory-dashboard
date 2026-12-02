@@ -1,3 +1,4 @@
+import { stockReportLabels, type StockReportProvider } from "@/lib/stock-report-guide";
 import {Card, CardContent, CardDescription, CardHeader, CardTitle} from "@/components/ui/card";
 import {FileText, Upload} from "lucide-react";
 import {Input} from "@/components/ui/input";
@@ -15,12 +16,14 @@ type FileUploadSectionProps = {
     handleFileDrop: (files: File[]) => void,
     uploadedFile: File | null,
     accountingExportImport: AccountingExportImport | null,
+    stockReportProvider: StockReportProvider | null,
+    selectStockReportProvider: (provider: StockReportProvider | null) => void,
     updateAccountingExportOptions: (changes: AccountingExportOptions) => void,
     isProcessing: boolean,
     uploadProgress: number,
 }
 
-export const FileUploadSection = ({handleFileUpload, handleFileDrop, uploadedFile, accountingExportImport, updateAccountingExportOptions, isProcessing, uploadProgress}: FileUploadSectionProps) => {
+export const FileUploadSection = ({handleFileUpload, handleFileDrop, uploadedFile, accountingExportImport, stockReportProvider, selectStockReportProvider, updateAccountingExportOptions, isProcessing, uploadProgress}: FileUploadSectionProps) => {
     const onDrop = (event: React.DragEvent<HTMLDivElement>) => {
         event.preventDefault()
         const files = Array.from(event.dataTransfer.files ?? [])
@@ -82,6 +85,16 @@ export const FileUploadSection = ({handleFileUpload, handleFileDrop, uploadedFil
                                 {isProcessing ? "Processing" : "Ready"}
                             </Badge>
                         </div>
+
+                        {!accountingExportImport && !isProcessing && (
+                            <label className="grid gap-1.5 text-sm font-medium">Stock report guide after forecasting
+                                <select className="h-9 rounded-md border bg-background px-2" value={stockReportProvider || ""}
+                                    onChange={event => selectStockReportProvider(event.target.value as StockReportProvider || null)}>
+                                    <option value="">No automatic guide</option>
+                                    {Object.entries(stockReportLabels).map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+                                </select>
+                            </label>
+                        )}
 
                         {accountingExportImport && !isProcessing && (
                             <AccountingExportSummary summary={accountingExportImport} onOptionsChange={updateAccountingExportOptions} />

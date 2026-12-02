@@ -24,6 +24,8 @@ const getLoginErrorMessage = (error: string | null) => {
             return "Password reset required. Use forgot password.";
         case "TooManyRequestsException":
             return "Too many attempts. Try again shortly.";
+        case "workspace_access":
+            return "Unable to open this workspace. Ask a workspace administrator to check your membership.";
         case "oauth_failed":
             return "Social login failed. Please try again.";
         case "missing_config":

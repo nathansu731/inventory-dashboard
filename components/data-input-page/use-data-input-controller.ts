@@ -1,3 +1,4 @@
+import { rememberStockReport, reportProviderForFile, type StockReportProvider } from "@/lib/stock-report-guide"
 import type React from "react"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useSearchParams } from "next/navigation"
@@ -503,14 +504,16 @@ const parseInventoryRowsFromSnapshotCsv = (
   const asOfHeader = findMatchingHeader(headers, ["as_of_date", "snapshot_date", "date", "updated_at"])
 
   if (!skuHeader || !onHandHeader) {
-    return { rows: [] as InventorySnapshotRow[], error: "Inventory CSV must include SKU and on-hand columns." }
+    return { rows: [] as InventorySnapshotRow[], error: "Inventory CSV must include SKU and on-hand columns.",
+      matchedSkuHeader: skuHeader, matchedStoreHeader: storeHeader, matchedOnHandHeader: onHandHeader }
   }
 
   const deduped = new Map<string, { row: InventorySnapshotRow; rank: number; rowNumber: number }>()
   records.forEach((record, index) => {
     const sku = String(record[skuHeader] || "").trim()
     const store = storeHeader ? String(record[storeHeader] || "").trim() || "Unknown" : "Unknown"
-    const onHand = Number(String(record[onHandHeader] || "").trim())
+    const rawOnHand = String(record[onHandHeader] ?? "").trim()
+    const onHand = rawOnHand === "" ? NaN : Number(rawOnHand)
     const asOfDate = asOfHeader ? coerceIsoDate(String(record[asOfHeader] || "").trim()) : null
     if (!sku || !Number.isFinite(onHand) || onHand < 0) return
 
@@ -571,7 +574,8 @@ const extractInventoryRowsFromSalesCsv = ({
   records.forEach((record, index) => {
     const sku = String(record[skuHeader] || "").trim()
     const store = storeHeader ? String(record[storeHeader] || "").trim() || "Unknown" : "Unknown"
-    const onHand = Number(String(record[onHandHeader] || "").trim())
+    const rawOnHand = String(record[onHandHeader] ?? "").trim()
+    const onHand = rawOnHand === "" ? NaN : Number(rawOnHand)
     const parsedDate = parseDateByFormat(String(record[dateHeader] || "").trim(), dateFormat)
     if (!sku || !Number.isFinite(onHand) || onHand < 0 || !parsedDate) return
 
@@ -728,14 +732,17 @@ export const useDataInputController = () => {
   const [uploadedFile, setUploadedFile] = useState<File | null>(null)
   const [uploadedColumns, setUploadedColumns] = useState<string[]>([])
   const [uploadedFileText, setUploadedFileText] = useState("")
+  const [preparedReportChoice, setPreparedReportChoice] = useState<StockReportProvider | null>()
   const [accountingExportImport, setAccountingExportImport] = useState<AccountingExportImport | null>(null)
+  const pendingStart = useRef<{ file: File | null; config: string; id: string } | null>(null)
   const accountingExportFilesRef = useRef<AccountingExportFile[]>([])
+  const fileSelectionVersion = useRef(0)
   const [mappingBeforeExport, setMappingBeforeExport] = useState<ColumnMappingSettings | null>(null)
   const [salesCsvSource, setSalesCsvSource] = useState<SalesCsvSource | null>(null)
   const [dateColumnName, setDateColumnName] = useState("")
   const [inventoryFile, setInventoryFile] = useState<File | null>(null)
   const [inventoryUploadedColumns, setInventoryUploadedColumns] = useState<string[]>([])
-  const [inventoryFileText, setInventoryFileText] = useState("")
+  const [inventoryCsv, setInventoryCsv] = useState<{ text: string } | null>(null)
   const [inventoryStatus, setInventoryStatus] = useState<InventorySnapshotStatus | null>(null)
   const [inventoryActionMessage, setInventoryActionMessage] = useState<string | null>(null)
   const [isProcessing, setIsProcessing] = useState(false)
@@ -1120,7 +1127,8 @@ export const useDataInputController = () => {
       setUploadedFileText("")
       setUploadedFile(null)
       setAccountingExportImport(null)
-      failFileSelection(conversion.message, "UPLOAD_EXPORT_NOT_RECOGNISED")
+      accountingExportFilesRef.current = conversion.canUseDescriptions ? selected : []
+      failFileSelection(conversion.message, conversion.canUseDescriptions ? "DESCRIPTION_SKUS_AVAILABLE" : "UPLOAD_EXPORT_NOT_RECOGNISED")
       setIsProcessing(false)
       return false
     }
@@ -1181,6 +1189,16 @@ export const useDataInputController = () => {
 
   const processSelectedFiles = async (files: File[]) => {
     if (files.length === 0) return
+    const version = ++fileSelectionVersion.current
+    setPreparedReportChoice(undefined)
+    setIsProcessing(false)
+    setUploadProgress(0)
+    setUploadedFile(null)
+    setUploadedColumns([])
+    setUploadedFileText("")
+    setSalesCsvSource(null)
+    setAccountingExportImport(null)
+    accountingExportFilesRef.current = []
     if (files.some((file) => !/\.(csv|txt)$/i.test(file.name))) {
       failFileSelection(
         "Only CSV files, or sales exports from Xero (.csv) and MYOB (.txt), are supported for the main forecast upload.",
@@ -1188,8 +1206,8 @@ export const useDataInputController = () => {
       )
       return
     }
-    if (files.some((file) => file.size > MAX_ACCOUNTING_EXPORT_BYTES)) {
-      failFileSelection("The selected file is too large. Limit uploads to 10MB, or 50MB for Xero and MYOB exports.", "UPLOAD_FILE_TOO_LARGE")
+    if (files.reduce((bytes, file) => bytes + file.size, 0) > MAX_ACCOUNTING_EXPORT_BYTES) {
+      failFileSelection("The selected file is too large. Limit CSVs to 10MB and the combined accounting files to 50MB.", "UPLOAD_FILE_TOO_LARGE")
       return
     }
     setIsProcessing(true)
@@ -1197,6 +1215,7 @@ export const useDataInputController = () => {
     try {
       selected = await Promise.all(files.map(async (file) => ({ name: file.name, text: await file.text() })))
     } catch {
+      if (version !== fileSelectionVersion.current) return
       setUploadedColumns([])
       setUploadedFileText("")
       failFileSelection("The uploaded CSV could not be read. Please download it again and retry.")
@@ -1204,6 +1223,7 @@ export const useDataInputController = () => {
       return
     }
 
+    if (version !== fileSelectionVersion.current) return
     const detectedSources = selected.map((file) => detectAccountingExport(file.text))
     if (files.length > 1 && detectedSources.every((source) => source === null)) {
       failFileSelection(
@@ -1248,15 +1268,8 @@ export const useDataInputController = () => {
       if (!applyAccountingConversion(selected, {}, files.map((file) => file.name))) return
     }
 
-    let progress = 0
-    const interval = setInterval(() => {
-      progress += 10
-      setUploadProgress(progress)
-      if (progress >= 100) {
-        clearInterval(interval)
-        setIsProcessing(false)
-      }
-    }, 200)
+    setUploadProgress(100)
+    setIsProcessing(false)
   }
 
   const handleFileUpload = (event: React.ChangeEvent<HTMLInputElement>) => {
@@ -1325,15 +1338,13 @@ export const useDataInputController = () => {
         return
       }
       const { headers } = parseCsvRecords(raw)
-      setInventoryFileText(raw)
-      setInventoryUploadedColumns(headers)
       const parsed = parseInventoryRowsFromSnapshotCsv(raw, inventorySkuColumnName, inventoryStoreColumnName, inventoryOnHandColumnName)
-      if (parsed.error || parsed.rows.length === 0) {
-        setInventoryActionMessage(parsed.error || "No valid inventory rows were found.")
-        return
-      }
-      await saveInventoryRows(parsed.rows, "inventory_csv")
-      setInventoryActionMessage(`Inventory snapshot uploaded for ${parsed.rows.length} SKU-location pairs.`)
+      setInventoryUploadedColumns(headers)
+      setInventoryCsv({ text: raw })
+      setInventorySkuColumnName(parsed.matchedSkuHeader || "")
+      setInventoryStoreColumnName(parsed.matchedStoreHeader || "")
+      setInventoryOnHandColumnName(parsed.matchedOnHandHeader || "")
+      if (parsed.error) setInventoryActionMessage(parsed.error)
     } catch (error) {
       setInventoryActionMessage(error instanceof Error ? error.message : "Failed to process inventory snapshot file.")
     }
@@ -1347,7 +1358,7 @@ export const useDataInputController = () => {
         throw new Error((await readApiError(res)).message)
       }
       setInventoryFile(null)
-      setInventoryFileText("")
+      setInventoryCsv(null)
       setInventoryUploadedColumns([])
       setInventoryStatus({ hasSnapshot: false, metadata: null, rowCount: 0 })
       setInventoryActionMessage("Inventory snapshot removed. Replenishment will fall back to estimated stock.")
@@ -1387,28 +1398,18 @@ export const useDataInputController = () => {
   }, [uploadedColumns])
 
   useEffect(() => {
-    if (inventoryUploadedColumns.length === 0) return
-    setInventorySkuColumnName((prev) =>
-      inventoryUploadedColumns.includes(prev) ? prev : findMatchingHeader(inventoryUploadedColumns, ["sku", "sku_id", "skuid", "product", "product_id", "item"]) || prev
-    )
-    setInventoryStoreColumnName((prev) =>
-      inventoryUploadedColumns.includes(prev) ? prev : findMatchingHeader(inventoryUploadedColumns, ["store", "location", "warehouse", "shop", "branch"]) || prev
-    )
-    setInventoryOnHandColumnName((prev) =>
-      inventoryUploadedColumns.includes(prev) ? prev : findMatchingHeader(inventoryUploadedColumns, ["on_hand", "onhand", "on_hand_qty", "onhandqty", "quantity_on_hand", "qty_on_hand", "remaining_stock", "stock_on_hand", "inventory"]) || prev
-    )
-  }, [inventoryUploadedColumns])
-
-  useEffect(() => {
-    if (!inventoryFileText || !inventorySkuColumnName || !inventoryOnHandColumnName) return
-    const parsed = parseInventoryRowsFromSnapshotCsv(inventoryFileText, inventorySkuColumnName, inventoryStoreColumnName, inventoryOnHandColumnName)
-    if (parsed.error || parsed.rows.length === 0) return
+    if (!inventoryCsv || !inventorySkuColumnName || !inventoryOnHandColumnName) return
+    const parsed = parseInventoryRowsFromSnapshotCsv(inventoryCsv.text, inventorySkuColumnName, inventoryStoreColumnName, inventoryOnHandColumnName)
+    if (parsed.error || parsed.rows.length === 0) {
+      setInventoryActionMessage(parsed.error || "No valid inventory rows were found.")
+      return
+    }
     void saveInventoryRows(parsed.rows, "inventory_csv").then(() => {
       setInventoryActionMessage(`Inventory snapshot mapped for ${parsed.rows.length} SKU-location pairs.`)
     }).catch((error) => {
       setInventoryActionMessage(error instanceof Error ? error.message : "Failed to apply inventory snapshot mapping.")
     })
-  }, [inventoryFileText, inventoryOnHandColumnName, inventorySkuColumnName, inventoryStoreColumnName])
+  }, [inventoryCsv, inventoryOnHandColumnName, inventorySkuColumnName, inventoryStoreColumnName])
 
   const targetColumnValidation = useMemo<TargetColumnValidationSummary | null>(() => {
     if (!uploadedFileText || !targetVariable) return null
@@ -1554,8 +1555,9 @@ export const useDataInputController = () => {
     return Number.isFinite(importedSkuCount) && importedSkuCount > 0 ? Math.floor(importedSkuCount) : null
   }, [activeSource?.latestImport?.uniqueSkus, localSeriesEstimate?.skuCount, uploadedFile])
 
+  const retryingSelectedFile = Boolean(pendingStart.current && pendingStart.current.file === uploadedFile)
   const forecastQuotaExceeded = Boolean(
-    forecastUsage &&
+    !retryingSelectedFile && forecastUsage &&
     forecastUsage.skuRunsRemaining !== null &&
     pendingSkuRuns !== null &&
     pendingSkuRuns > forecastUsage.skuRunsRemaining
@@ -1855,6 +1857,10 @@ export const useDataInputController = () => {
     }
   }
 
+  const stockReportProvider = accountingExportImport
+    ? accountingExportImport.stats.source === "xero_invoices" ? "xero" : "myob_accountright"
+    : preparedReportChoice === undefined ? reportProviderForFile(uploadedFile?.name) : preparedReportChoice
+
   const startForecasting = async (futureAssumptions?: ForecastFutureAssumptions | null) => {
     const sourceImport = !uploadedFile ? activeSource?.latestImport || null : null
     if (!uploadedFile && !sourceImport) return
@@ -1871,7 +1877,7 @@ export const useDataInputController = () => {
       if (latestUsage) {
         setForecastUsage(latestUsage)
         const remaining = latestUsage.skuRunsRemaining
-        if (remaining !== null && pendingSkuRuns !== null && pendingSkuRuns > remaining) {
+        if (!retryingSelectedFile && remaining !== null && pendingSkuRuns !== null && pendingSkuRuns > remaining) {
           const message = `This forecast needs ${pendingSkuRuns.toLocaleString()} SKU runs, but this workspace has ${remaining.toLocaleString()} remaining for ${latestUsage.monthKey}. Reduce the file scope or upgrade your plan.`
           setPageError(message)
           setPageErrorDetails(buildPageErrorDetails({
@@ -2013,29 +2019,34 @@ export const useDataInputController = () => {
         }
       }
 
+      const configuration = {
+        s3Bucket,
+        s3Key,
+        originalFilename,
+        model,
+        mode,
+        seasonality,
+        dateFormat: resolvedDateFormat,
+        skuColumnName: resolvedSkuColumnName,
+        storeColumnName: resolvedStoreColumnName,
+        targetVariable: resolvedTargetVariable,
+        onHandColumnName: resolvedOnHandColumnName,
+        priceColumnName: resolvedPriceColumnName,
+        holidayColumnName: resolvedHolidayColumnName,
+        promotionColumnName: resolvedPromotionColumnName,
+        openStatusColumnName: resolvedOpenStatusColumnName,
+        forecastHorizon: Number(forecastHorizon),
+        futureAssumptionsJson,
+        portfolioUpdateMode,
+      }
+      const configKey = JSON.stringify({ ...configuration, s3Key: sourceImport?.s3Key ?? null })
+      if (!pendingStart.current || pendingStart.current.file !== uploadedFile || pendingStart.current.config !== configKey) {
+        pendingStart.current = { file: uploadedFile, config: configKey, id: crypto.randomUUID() }
+      }
       const runRes = await fetch("/api/forecast/start", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          s3Bucket,
-          s3Key,
-          originalFilename,
-          model,
-          mode,
-          seasonality,
-          dateFormat: resolvedDateFormat,
-          skuColumnName: resolvedSkuColumnName,
-          storeColumnName: resolvedStoreColumnName,
-          targetVariable: resolvedTargetVariable,
-          onHandColumnName: resolvedOnHandColumnName,
-          priceColumnName: resolvedPriceColumnName,
-          holidayColumnName: resolvedHolidayColumnName,
-          promotionColumnName: resolvedPromotionColumnName,
-          openStatusColumnName: resolvedOpenStatusColumnName,
-          forecastHorizon: Number(forecastHorizon),
-          futureAssumptionsJson,
-          portfolioUpdateMode,
-        }),
+        body: JSON.stringify({ ...configuration, requestId: pendingStart.current.id }),
       })
 
       const runJson = await runRes.json()
@@ -2050,25 +2061,17 @@ export const useDataInputController = () => {
         }))
         setRunStatus({ message })
         if (String(runJson?.code || runJson?.result?.code) === "SKU_RUN_LIMIT_REACHED") {
+          pendingStart.current = null
           void loadForecastUsage()
         }
         setIsProcessing(false)
         return
       }
 
-      await fetch("/api/tenant-settings", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          model,
-          mode,
-          seasonality,
-          ...columnMappingToPersist(),
-          forecastHorizon: Number(forecastHorizon),
-        }),
-      })
-
+      pendingStart.current = null
+      if (runJson?.run?.runId) rememberStockReport(runJson.run.runId, stockReportProvider)
       setRunStatus({
+        stockReportProvider,
         runId: runJson?.run?.runId,
         status: runJson?.run?.status || runJson?.status,
         createdAt: runJson?.run?.createdAt,
@@ -2127,7 +2130,13 @@ export const useDataInputController = () => {
     handleInventoryFileDrop,
     uploadedFile,
     accountingExportImport,
+    stockReportProvider,
+    selectStockReportProvider: setPreparedReportChoice,
     updateAccountingExportOptions,
+    retryWithDescriptionSkus: () => {
+      const files = accountingExportFilesRef.current
+      if (files.length) applyAccountingConversion(files, { useDescriptionWhenNoItemCode: true }, files.map((file) => file.name))
+    },
     columnMappingSource: accountingExportImport ? ACCOUNTING_EXPORT_SHORT_LABELS[accountingExportImport.stats.source] : null,
     dateColumnName,
     dateColumnOptions: salesCsvSource?.headers ?? [],
