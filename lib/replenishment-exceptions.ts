@@ -33,6 +33,7 @@ const riskSeverityMap: Record<ReplenishmentRiskTier, ReplenishmentException["sev
   High: "high",
   Medium: "medium",
   Healthy: "info",
+  Unavailable: "info",
 }
 
 export const matchesReplenishmentPreset = (

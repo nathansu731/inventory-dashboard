@@ -11,7 +11,7 @@ import {
   getTenantsTableName,
   normalizeRole,
   normalizeUsersMap,
-  putTenantRecord,
+  saveTenantUsers,
   resolveAwsRegion,
   roleForUser,
   toDisplayName,
@@ -124,9 +124,7 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ us
   }
 
   users[userId] = updated
-  tenantRecord.users = users
-  tenantRecord.updatedAt = now
-  await putTenantRecord(ddb, tableName, tenantRecord)
+  await saveTenantUsers(ddb, tableName, tenantRecord, users, now)
 
   return withCookies(NextResponse.json(formatUser(updated)), ctx.cookiesToSet)
 }
@@ -179,9 +177,7 @@ export async function DELETE(_request: Request, { params }: { params: Promise<{ 
     updatedAt: now,
     deletedAt: now,
   }
-  tenantRecord.users = users
-  tenantRecord.updatedAt = now
-  await putTenantRecord(ddb, tableName, tenantRecord)
+  await saveTenantUsers(ddb, tableName, tenantRecord, users, now)
 
   return withCookies(NextResponse.json({ ok: true }), ctx.cookiesToSet)
 }

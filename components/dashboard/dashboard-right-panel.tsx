@@ -17,6 +17,8 @@ type DashboardRightPanelProps = {
     getAlertIcon: (type: string) => "🔴" | "🟡" | "🔵" | "ℹ️"
     alerts: DashboardAlert[]
     exceptions: ReplenishmentException[]
+    riskNotice: string | null
+    onResetSearch: () => void
     categories: string[]
     timeRange: "7days" | "14days" | "21days" | "30days"
     setTimeRange: React.Dispatch<React.SetStateAction<"7days" | "14days" | "21days" | "30days">>
@@ -30,6 +32,8 @@ export const DashboardRightPanel = ({
     getAlertIcon,
     alerts,
     exceptions,
+    riskNotice,
+    onResetSearch,
     categories,
     timeRange,
     setTimeRange,
@@ -50,9 +54,9 @@ export const DashboardRightPanel = ({
 
                 <TabsContent value="filters" className="space-y-6">
                     <div>
-                        <Label className="text-sm font-medium">Forecast Horizon</Label>
+                        <Label htmlFor="dashboard-horizon" className="text-sm font-medium">Forecast Horizon</Label>
                         <Select value={timeRange} onValueChange={(v: "7days" | "14days" | "21days" | "30days") => setTimeRange(v)}>
-                            <SelectTrigger className="mt-2">
+                            <SelectTrigger id="dashboard-horizon" className="mt-2">
                                 <SelectValue />
                             </SelectTrigger>
                             <SelectContent>
@@ -65,9 +69,9 @@ export const DashboardRightPanel = ({
                     </div>
 
                     <div>
-                        <Label className="text-sm font-medium">Store</Label>
+                        <Label htmlFor="dashboard-store" className="text-sm font-medium">Store</Label>
                         <Select value={selectedCategory} onValueChange={setSelectedCategory}>
-                            <SelectTrigger className="mt-2">
+                            <SelectTrigger id="dashboard-store" className="mt-2">
                                 <SelectValue />
                             </SelectTrigger>
                             <SelectContent>
@@ -82,9 +86,9 @@ export const DashboardRightPanel = ({
                     </div>
 
                     <div>
-                        <Label className="text-sm font-medium">Risk Level</Label>
+                        <Label htmlFor="dashboard-risk" className="text-sm font-medium">Risk Level</Label>
                         <Select value={riskLevelFilter} onValueChange={(v: "all" | "high" | "medium" | "low") => setRiskLevelFilter(v)}>
-                            <SelectTrigger className="mt-2">
+                            <SelectTrigger id="dashboard-risk" className="mt-2">
                                 <SelectValue />
                             </SelectTrigger>
                             <SelectContent>
@@ -100,6 +104,7 @@ export const DashboardRightPanel = ({
                         variant="outline"
                         className="w-full"
                         onClick={() => {
+                            onResetSearch()
                             setTimeRange("30days")
                             setSelectedCategory("all")
                             setRiskLevelFilter("all")
@@ -113,7 +118,7 @@ export const DashboardRightPanel = ({
                     <div className="space-y-3">
                         {exceptions.length === 0 ? (
                             <Card className="p-4 bg-muted/30">
-                                <p className="text-sm font-medium text-gray-900">No active exceptions</p>
+                                <p className="text-sm font-medium text-gray-900">{riskNotice || "No active exceptions"}</p>
                                 <p className="text-xs text-gray-500 mt-1">Exceptions will appear here when forecast, replenishment, or run issues need attention.</p>
                             </Card>
                         ) : (

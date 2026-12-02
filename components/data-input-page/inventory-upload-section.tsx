@@ -59,7 +59,7 @@ export const InventoryUploadSection = ({
           Inventory Snapshot
         </CardTitle>
         <CardDescription>
-          Upload a separate CSV with current stock on hand, or map an <code>on_hand</code> column in the main file.
+          Upload a complete CSV to replace the workspace stock list. To update individual items, choose Enter stock counts on the replenishment shortlist.
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
@@ -71,7 +71,7 @@ export const InventoryUploadSection = ({
           >
             <Upload className="mx-auto mb-3 h-10 w-10 text-muted-foreground" />
             <p className="text-sm font-medium">Drop inventory CSV here or click to browse</p>
-            <p className="mt-1 text-xs text-muted-foreground">Expected columns: `sku`, optional `store`, and `on_hand`.</p>
+            <p className="mt-1 text-xs text-muted-foreground">Include <code>sku</code>, <code>on_hand</code> and <code>as_of_date</code> (YYYY-MM-DD). Include <code>store</code> for multi-location items. Suggested quantities require a count within the past seven days.</p>
             <Input id="inventory-file-upload" type="file" accept=".csv,text/csv" className="hidden" onChange={handleInventoryFileUpload} />
             <Button variant="outline" className="invisible mt-3 bg-transparent">
               Choose Inventory File

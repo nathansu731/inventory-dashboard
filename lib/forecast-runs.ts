@@ -24,6 +24,7 @@ export type ForecastRunSummary = {
 
 export type ForecastRunItem = {
   runId: string
+  originalFilename?: string | null
   tenantId: string
   snapshotId?: string | null
   parentRunId?: string | null
@@ -71,13 +72,47 @@ export const selectDefaultForecastRun = (runs: ForecastRunOption[]) =>
   runs.find((run) => String(run.status).toUpperCase() === "DONE") ??
   runs[0]
 
+type ForecastRunPage = {
+  items: ForecastRunItem[]
+  nextToken?: string | null
+  historyDays?: number | null
+}
+
+const fetchRunPage = (nextToken: string | null, signal?: AbortSignal) => {
+  const params = new URLSearchParams({ limit: "100" })
+  if (nextToken) params.set("nextToken", nextToken)
+  return fetch(`/api/list-forecast-runs?${params}`, { cache: "no-store", signal })
+}
+
+export const fetchReportHistory = async (signal: AbortSignal) => {
+  const runs = new Map<string, ForecastRunItem>()
+  const cursors = new Set<string>()
+  let cursor: string | null = null
+  let historyDays: number | null | undefined
+  do {
+    const res = await fetchRunPage(cursor, signal)
+    if (!res.ok) throw new Error(`Run history request failed (${res.status}).`)
+    const page: ForecastRunPage = await res.json()
+    if (!Array.isArray(page?.items)) throw new Error("The run history response is incomplete.")
+    const days = page.historyDays ?? null
+    if (historyDays !== undefined && days !== historyDays) throw new Error("Report access changed. Refresh to load current history.")
+    historyDays = days
+    for (const run of page.items) {
+      if (!run?.runId) throw new Error("A run in this history is missing its ID.")
+      if (!runs.has(run.runId)) runs.set(run.runId, run)
+    }
+    cursor = days === 0 ? null : page.nextToken ?? null
+    if (cursor && cursors.has(cursor)) throw new Error("Run history pagination did not advance. Refresh to try again.")
+    if (cursor) cursors.add(cursor)
+  } while (cursor)
+  return { items: Array.from(runs.values()), historyDays }
+}
+
 export const fetchForecastRuns = async (limit = 25): Promise<ForecastRunOption[]> => {
   const completed: ForecastRunItem[] = []
   let nextToken: string | null = null
   do {
-    const params = new URLSearchParams({ limit: "100" })
-    if (nextToken) params.set("nextToken", nextToken)
-    const res = await fetch(`/api/list-forecast-runs?${params.toString()}`, { cache: "no-store" })
+    const res = await fetchRunPage(nextToken)
     if (!res.ok) break
     const json = await res.json() as { items?: ForecastRunItem[]; nextToken?: string | null }
     completed.push(...(json.items ?? []).filter((item) => String(item.status || "").toUpperCase() === "DONE"))

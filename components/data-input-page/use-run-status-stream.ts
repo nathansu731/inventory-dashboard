@@ -1,7 +1,9 @@
+import type { StockReportProvider } from "@/lib/stock-report-guide"
 import { useEffect } from "react"
 import type React from "react"
 
 export type StreamRunSummary = {
+  stockReportProvider?: StockReportProvider | null
   runId?: string
   status?: string
   createdAt?: string | null

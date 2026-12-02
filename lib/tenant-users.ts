@@ -1,4 +1,4 @@
-import { DynamoDBClient, GetItemCommand, PutItemCommand } from "@aws-sdk/client-dynamodb"
+import { DynamoDBClient, GetItemCommand, UpdateItemCommand } from "@aws-sdk/client-dynamodb"
 import { marshall, unmarshall } from "@aws-sdk/util-dynamodb"
 import { decodeJwtPayload, getTenantIdFromToken } from "@/lib/auth"
 import { getPlanEntitlements, normalizePlanKey, type PlanKey } from "@/lib/plan-entitlements"
@@ -43,7 +43,7 @@ export const resolveAwsRegion = () =>
 
 export const normalizeRole = (role: unknown): TenantUserRole => {
   const value = typeof role === "string" ? role.trim().toLowerCase() : ""
-  return value === "manager" ? "manager" : "admin"
+  return value === "admin" ? "admin" : "manager"
 }
 
 export const isActiveUser = (user: TenantUserRecord) => !user.isDeleted && user.isActive !== false
@@ -70,7 +70,7 @@ export const normalizeTenantUser = (userId: string, raw: unknown): TenantUserRec
   if (!input) return null
 
   const email = sanitizeText(input.email).toLowerCase()
-  if (!email) return null
+  if (!email || (input.role !== "admin" && input.role !== "manager")) return null
 
   const now = new Date().toISOString()
   const firstName = sanitizeText(input.firstName)
@@ -83,7 +83,7 @@ export const normalizeTenantUser = (userId: string, raw: unknown): TenantUserRec
     lastName,
     role: normalizeRole(input.role),
     inviteState: sanitizeInviteState(input.inviteState),
-    isActive: input.isActive !== false,
+    isActive: input.isActive === true,
     isDeleted: input.isDeleted === true,
     createdAt: sanitizeText(input.createdAt) || now,
     updatedAt: sanitizeText(input.updatedAt) || now,
@@ -116,9 +116,9 @@ export const countActiveAdmins = (users: Record<string, TenantUserRecord>) =>
 export const countActiveUsers = (users: Record<string, TenantUserRecord>) =>
   Object.values(users).filter((user) => isActiveUser(user)).length
 
-export const roleForUser = (users: Record<string, TenantUserRecord>, sub: string): TenantUserRole => {
+export const roleForUser = (users: Record<string, TenantUserRecord>, sub: string): TenantUserRole | null => {
   const user = users[sub]
-  if (!user || user.isDeleted) return "admin"
+  if (!user || !isActiveUser(user)) return null
   return normalizeRole(user.role)
 }
 
@@ -146,15 +146,21 @@ export const getTenantRecord = async (
   return unmarshall(result.Item) as TenantRecord
 }
 
-export const putTenantRecord = async (
+export const saveTenantUsers = async (
   ddb: DynamoDBClient,
   tableName: string,
-  tenantRecord: TenantRecord
+  tenant: TenantRecord,
+  users: Record<string, TenantUserRecord>,
+  updatedAt: string,
 ) => {
-  await ddb.send(
-    new PutItemCommand({
-      TableName: tableName,
-      Item: marshall(tenantRecord, { removeUndefinedValues: true }),
-    })
-  )
+  await ddb.send(new UpdateItemCommand({
+    TableName: tableName,
+    Key: marshall({ tenantId: tenant.tenantId }),
+    UpdateExpression: "SET #users = :users, updatedAt = :now",
+    ConditionExpression: tenant.users ? "#users = :previous" : "attribute_exists(tenantId) AND attribute_not_exists(#users)",
+    ExpressionAttributeNames: { "#users": "users" },
+    ExpressionAttributeValues: marshall({
+      ":users": users, ":now": updatedAt, ...(tenant.users ? { ":previous": tenant.users } : {}),
+    }, { removeUndefinedValues: true }),
+  }))
 }

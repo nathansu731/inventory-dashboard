@@ -3,6 +3,8 @@ type SkuMetadata = {
   store?: string
   skuDesc?: string
   ABCclass?: string
+  leadTimeDays?: number | null
+  safetyStockDays?: number | null
   ABCpercentage?: number
 }
 
@@ -13,7 +15,13 @@ type DailyForecast = {
   forecast: number
 }
 
-export type ReplenishmentRiskTier = "Critical" | "High" | "Medium" | "Healthy"
+export type ReplenishmentRiskTier = "Critical" | "High" | "Medium" | "Healthy" | "Unavailable"
+
+export const isAtRisk = (risk: unknown) => risk === "Critical" || risk === "High" || risk === "Medium"
+
+export function hasReplenishmentRisk<T extends { sku?: string; risk?: unknown }>(item: T | null): item is T & { sku: string; risk: ReplenishmentRiskTier } {
+  return Boolean(item?.sku && (isAtRisk(item.risk) || item.risk === "Healthy" || item.risk === "Unavailable"))
+}
 
 export type ReplenishmentRow = {
   seriesKey: string
@@ -28,7 +36,12 @@ export type ReplenishmentRow = {
   daysOfCover: number | null
   predictedStockoutDate: string | null
   reorderByDate: string | null
-  recommendedReorderQty: number
+  recommendedReorderQty: number | null
+  policySource?: string
+  inventoryAsOf?: string | null
+  forecastCutoff?: string | null
+  windowStart?: string | null
+  windowEnd?: string | null
   leadTimeDays: number
   safetyStockDays: number
   risk: ReplenishmentRiskTier
@@ -39,6 +52,7 @@ export type InventorySnapshotLookup = Record<
   string,
   {
     onHand: number
+    scope?: "sku_store"
     asOfDate?: string | null
   }
 >
@@ -87,7 +101,7 @@ const toIsoDate = (date: Date) => date.toISOString().slice(0, 10)
 
 const addDays = (date: Date, days: number) => {
   const next = new Date(date)
-  next.setDate(next.getDate() + days)
+  next.setUTCDate(next.getUTCDate() + days)
   return next
 }
 
@@ -147,29 +161,53 @@ export const buildReplenishmentRows = (
   metadata: Record<string, SkuMetadata>,
   dailyForecasts: DailyForecast[],
   horizonDays = 30,
-  inventorySnapshot: InventorySnapshotLookup = {}
+  inventorySnapshot: InventorySnapshotLookup = {},
+  today = new Date()
 ): ReplenishmentRow[] => {
-  const today = new Date()
+  const planningDate = toIsoDate(today)
+  const tomorrow = toIsoDate(addDays(today, 1))
+  const oldestCount = toIsoDate(addDays(today, -7))
+  const locations = new Map<string, Set<string>>()
+  for (const [key, meta] of Object.entries(metadata)) {
+    const sku = (meta.sku || key.split("::")[0]).trim().toLowerCase()
+    const store = (meta.store || key.split("::")[1] || "Unknown").trim().toLowerCase()
+    const stores = locations.get(sku) || new Set<string>()
+    stores.add(store)
+    locations.set(sku, stores)
+  }
+  const forecastsBySeries = new Map<string, DailyForecast[]>()
+  for (const row of dailyForecasts) {
+    if (!parseDate(row.date) || !Number.isFinite(row.forecast)) continue
+    const key = buildSeriesKey(row.sku, row.store || "Unknown")
+    const series = forecastsBySeries.get(key) || []
+    series.push(row)
+    forecastsBySeries.set(key, series)
+  }
 
   const rows: ReplenishmentRow[] = Object.entries(metadata).map(([seriesKey, meta]) => {
     const sku = meta.sku || seriesKey.split("::")[0] || seriesKey
     const store = meta.store || seriesKey.split("::")[1] || "Unknown"
     const abcClass = normalizeClass(meta.ABCclass)
-    const leadTimeDays = LEAD_TIME_BY_CLASS[abcClass] ?? LEAD_TIME_BY_CLASS.C
-    const safetyStockDays = SAFETY_DAYS_BY_CLASS[abcClass] ?? SAFETY_DAYS_BY_CLASS.C
+    const providedLead = typeof meta.leadTimeDays === "number" && Number.isFinite(meta.leadTimeDays) && meta.leadTimeDays > 0
+    const providedSafety = typeof meta.safetyStockDays === "number" && Number.isFinite(meta.safetyStockDays) && meta.safetyStockDays >= 0
+    const leadTimeDays = providedLead ? Math.ceil(meta.leadTimeDays!) : LEAD_TIME_BY_CLASS[abcClass]
+    const safetyStockDays = providedSafety ? Math.ceil(meta.safetyStockDays!) : SAFETY_DAYS_BY_CLASS[abcClass]
+    const policySource = "Lead time " + (providedLead ? "from sales file" : "from class " + abcClass) +
+      ", safety stock " + (providedSafety ? "from sales file" : "from class " + abcClass)
     const baseCoverDays = COVER_DAYS_PROXY_BY_CLASS[abcClass] ?? COVER_DAYS_PROXY_BY_CLASS.C
 
-    // The forecast artifact is already positioned immediately after its data cutoff.
-    // Do not compare its dates with the wall clock: historical uploads still contain
-    // a valid forward forecast horizon even when those ISO dates precede today.
-    const seriesCandidates = dailyForecasts
-      .filter((entry) => entry.sku === sku && (entry.store || "Unknown") === store)
-      .filter((entry) => Boolean(parseDate(entry.date)))
+    const available = (forecastsBySeries.get(buildSeriesKey(sku, store)) || [])
       .sort((a, b) => a.date.localeCompare(b.date))
-    const selectedDates = new Set(
-      Array.from(new Set(seriesCandidates.map((entry) => entry.date))).slice(0, Math.max(1, horizonDays))
-    )
-    const series = seriesCandidates.filter((entry) => selectedDates.has(entry.date))
+    const forecastCutoff = available.length ? toIsoDate(addDays(new Date(available[0].date), -1)) : null
+    const upcoming = available.filter((row) => row.date >= planningDate)
+    const series = (upcoming.length ? upcoming : available).slice(0, Math.max(1, horizonDays))
+    const windowStart = series[0]?.date || null
+    const windowEnd = series.at(-1)?.date || null
+    const policyDays = leadTimeDays + safetyStockDays
+    const policyWindow = upcoming.slice(0, policyDays)
+    const hasCurrentForecast = policyWindow.length === policyDays &&
+      (windowStart === planningDate || windowStart === tomorrow) &&
+      policyWindow.every((row, i) => row.date === toIsoDate(addDays(new Date(windowStart), i)))
 
     const demandSeries = series.map((entry) => Math.max(0, Number(entry.forecast ?? 0)))
     const avgDailyDemand = computeAvg(demandSeries)
@@ -179,26 +217,30 @@ export const buildReplenishmentRows = (
     const coverAdjustment = variability > 0.7 ? -3 : variability > 0.4 ? -2 : variability > 0.25 ? -1 : 1
     const estimatedCoverDays = Math.max(2, baseCoverDays + coverAdjustment)
     const estimatedOnHand = Math.round(avgDailyDemand * estimatedCoverDays)
-    // A snapshot row with no store is a valid SKU-wide inventory position.
-    // Prefer a specific SKU-location row when present, then fall back to it.
-    const providedOnHand =
-      inventorySnapshot[buildInventoryLookupKey(sku, store)]?.onHand ??
-      inventorySnapshot[buildInventoryLookupKey(sku, "Unknown")]?.onHand
-    const effectiveOnHand = Number.isFinite(providedOnHand) ? Number(providedOnHand) : estimatedOnHand
-    const onHandSource = Number.isFinite(providedOnHand) ? "provided" : "estimated"
+    const sharedStock = inventorySnapshot[buildInventoryLookupKey(sku, "Unknown")]
+    const oneLocation = locations.get(sku.trim().toLowerCase())?.size === 1
+    const exact = store.trim().toLowerCase() !== "unknown" ? inventorySnapshot[buildInventoryLookupKey(sku, store)] : undefined
+    const sharedApplies = sharedStock?.scope === "sku_store" ? store.trim().toLowerCase() === "unknown" : oneLocation
+    const stock = exact || (sharedApplies ? sharedStock : undefined)
+    const inventoryAsOf = stock?.asOfDate || null
+    const dated = inventoryAsOf && /^\d{4}-\d{2}-\d{2}$/.test(inventoryAsOf) && parseDate(inventoryAsOf)
+    const hasFreshStock = dated && toIsoDate(dated) === inventoryAsOf && inventoryAsOf >= oldestCount && inventoryAsOf <= planningDate
+    const provided = Number.isFinite(stock?.onHand) && Number(stock?.onHand) >= 0
+    const effectiveOnHand = provided ? stock!.onHand : estimatedOnHand
+    const onHandSource = provided ? "provided" : "estimated"
+    let hold = ""
+    if (!provided) hold = sharedStock && !oneLocation ? "Upload a separate stock count for each location." : "Upload a stock count for this item and location."
+    else if (!hasFreshStock) hold = "Provide a stock count dated within the past seven days."
+    else if (!hasCurrentForecast) hold = "Refresh sales history or extend the forecast to cover the full lead time and safety buffer."
     const daysOfCover = avgDailyDemand > 0 ? effectiveOnHand / avgDailyDemand : null
 
-    const risk = computeRiskTier(daysOfCover, leadTimeDays, safetyStockDays)
+    const risk = !series.length ? "Unavailable" : computeRiskTier(daysOfCover, leadTimeDays, safetyStockDays)
     const predictedStockoutDate =
-      daysOfCover !== null ? toIsoDate(addDays(today, Math.max(1, Math.floor(daysOfCover)))) : null
-    const reorderByDate =
-      predictedStockoutDate && risk !== "Healthy"
-        ? toIsoDate(addDays(parseDate(predictedStockoutDate) || today, -leadTimeDays))
-        : null
-    const recommendedReorderQty = Math.max(
-      0,
-      Math.ceil((leadTimeDays + safetyStockDays) * avgDailyDemand - effectiveOnHand)
-    )
+      !hold && daysOfCover !== null ? toIsoDate(addDays(new Date(windowStart!), Math.max(0, Math.floor(daysOfCover)))) : null
+    const policyDemand = policyWindow.reduce((total, row) => total + Math.max(0, row.forecast), 0)
+    const recommendedReorderQty = hold ? null : Math.max(0, Math.ceil(policyDemand - effectiveOnHand))
+    const deadline = predictedStockoutDate ? toIsoDate(addDays(new Date(predictedStockoutDate), -leadTimeDays)) : planningDate
+    const reorderByDate = recommendedReorderQty && recommendedReorderQty > 0 ? (deadline < planningDate ? planningDate : deadline) : null
 
     return {
       seriesKey: buildSeriesKey(sku, store),
@@ -208,16 +250,18 @@ export const buildReplenishmentRows = (
       abcClass,
       avgDailyDemand: Number(avgDailyDemand.toFixed(2)),
       horizonDemand: Math.round(horizonDemand),
-      estimatedOnHand: Math.round(effectiveOnHand),
+      estimatedOnHand: effectiveOnHand,
       onHandSource,
       daysOfCover: daysOfCover === null ? null : Number(daysOfCover.toFixed(1)),
       predictedStockoutDate,
       reorderByDate,
+      policySource,
+      inventoryAsOf, forecastCutoff, windowStart, windowEnd: policyWindow.at(-1)?.date || windowEnd,
       recommendedReorderQty,
       leadTimeDays,
       safetyStockDays,
       risk,
-      reason: buildRiskReason(risk, daysOfCover === null ? null : Number(daysOfCover.toFixed(1)), leadTimeDays, safetyStockDays, onHandSource),
+      reason: !series.length ? "Forecast demand is unavailable for this item and location." : hold || buildRiskReason(risk, daysOfCover === null ? null : Number(daysOfCover.toFixed(1)), leadTimeDays, safetyStockDays, onHandSource),
     }
   })
 
@@ -250,11 +294,26 @@ export const summarizeReplenishment = (rows: ReplenishmentRow[]): RiskSummary =>
     if (row.risk === "High") summary.high += 1
     if (row.risk === "Medium") summary.medium += 1
     if (row.risk === "Healthy") summary.healthy += 1
-    if (row.risk !== "Healthy") summary.atRisk += 1
+    if (isAtRisk(row.risk)) summary.atRisk += 1
     if (row.predictedStockoutDate && row.predictedStockoutDate <= threshold) {
       summary.stockoutIn7Days += 1
     }
   }
 
   return summary
+}
+
+export const purchasingCsv = (rows: ReplenishmentRow[]) => {
+  const cells = (values: (string | number | null | undefined)[]) => values.map((value) => {
+    let cell = String(value ?? "")
+    if (typeof value === "string" && /^\s*[=+@-]|^[\t\r\n]/.test(cell)) cell = "'" + cell
+    return '"' + cell.replaceAll('"', '""') + '"'
+  }).join(",")
+  return [
+    cells(["SKU", "Location", "Suggested quantity", "Reorder by", "On hand", "Stock as of", "Forecast cutoff",
+      "Demand from", "Demand to", "Lead time (days)", "Safety stock (days)", "Policy", "Reason"]),
+    ...rows.filter((row) => (row.recommendedReorderQty ?? 0) > 0).map((row) =>
+      cells([row.sku, row.store, row.recommendedReorderQty, row.reorderByDate, row.estimatedOnHand, row.inventoryAsOf,
+        row.forecastCutoff, row.windowStart, row.windowEnd, row.leadTimeDays, row.safetyStockDays, row.policySource, row.reason])),
+  ].join("\r\n")
 }

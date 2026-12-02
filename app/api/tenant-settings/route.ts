@@ -40,7 +40,7 @@ export async function POST(request: Request) {
   const { getAuthenticatedApiContext } = await import("@/lib/server-auth")
   const { NextResponse } = await import("next/server")
 
-  const { idToken, cookiesToSet, errorResponse } = await getAuthenticatedApiContext()
+  const { idToken, cookiesToSet, errorResponse } = await getAuthenticatedApiContext({ requireAdmin: true })
   if (errorResponse || !idToken) return errorResponse!
 
   const payload = (await request.json().catch(() => null)) as {

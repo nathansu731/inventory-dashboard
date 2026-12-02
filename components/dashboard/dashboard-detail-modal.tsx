@@ -17,6 +17,7 @@ export type SkuDetail = {
 }
 
 type DashboardDetailModalProps = {
+  horizonDays: number
   isModalOpen: boolean
   setIsModalOpen: React.Dispatch<React.SetStateAction<boolean>>
   selectedSeriesKey: string | null
@@ -24,6 +25,7 @@ type DashboardDetailModalProps = {
 }
 
 export const DashboardDetailModal = ({
+  horizonDays,
   isModalOpen,
   setIsModalOpen,
   selectedSeriesKey,
@@ -34,7 +36,7 @@ export const DashboardDetailModal = ({
   return (
     <Dialog open={isModalOpen} onOpenChange={setIsModalOpen}>
       <DialogContent className="max-w-4xl max-h-[90vh] overflow-y-auto">
-        <DialogHeader>
+        <DialogHeader className="pr-8">
           <DialogTitle className="flex items-center gap-2">
             <Package className="w-5 h-5" />
             {detail?.sku ?? selectedSeriesKey} {detail?.skuDesc ? `- ${detail.skuDesc}` : ""}
@@ -65,7 +67,7 @@ export const DashboardDetailModal = ({
             </div>
 
             <Card className="p-4">
-              <h3 className="font-semibold mb-3">Daily Forecast (Next 30 Days)</h3>
+              <h3 className="font-semibold mb-3">Daily Forecast (Next {horizonDays} Days)</h3>
               <ChartContainer
                 config={{
                   forecast: {
@@ -106,7 +108,10 @@ export const DashboardDetailModal = ({
             <Card className="p-4">
               <h3 className="font-semibold mb-3">Upcoming Forecasts</h3>
               <div className="space-y-3">
-                {detail.forecastSeries.slice(0, 7).map((item) => (
+                {!detail.forecastSeries.length && (
+                  <p className="text-sm text-muted-foreground">No forecasts for this SKU and store in the selected window.</p>
+                )}
+                {detail.forecastSeries.map((item) => (
                   <div key={item.date} className="flex items-center justify-between p-3 bg-gray-50 rounded-lg">
                     <div className="flex items-center gap-3">
                       <Calendar className="w-4 h-4 text-gray-500" />
@@ -114,7 +119,7 @@ export const DashboardDetailModal = ({
                     </div>
                     <div className="flex items-center gap-4">
                       <span className="text-lg font-semibold">{item.forecast.toLocaleString()} units</span>
-                      <Badge variant="secondary">Upper 80%: {Number(item.upper80 ?? 0).toLocaleString()}</Badge>
+                      <Badge variant="secondary">Upper 80%: {item.upper80?.toLocaleString() ?? "—"}</Badge>
                     </div>
                   </div>
                 ))}

@@ -1,9 +1,11 @@
+import { verifySessionToken } from "@/lib/cognito-session";
 import { cookies as nextCookies } from "next/headers";
 import { NextResponse } from "next/server";
 import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
 import { getServerCognitoConfig } from "@/lib/server-runtime-config";
 import { getSubscriptionAccessState, type SubscriptionAccessState } from "@/lib/subscription-state";
 import {
+    normalizeUsersMap, roleForUser,
     getTenantRecord,
     getTenantsTableName,
     getTokenUserContext,
@@ -27,7 +29,7 @@ export type CookieToSet = {
 type AuthenticatedApiContext = {
     accessState: SubscriptionAccessState | null;
     cookiesToSet: CookieToSet[];
-    errorCode: "missing_tenant" | "subscription_inactive" | "unauthorized" | null;
+    errorCode: "missing_tenant" | "forbidden" | "workspace_unavailable" | "subscription_inactive" | "unauthorized" | null;
     errorResponse: NextResponse | null;
     idToken: string | null;
     tenantRecord: TenantRecord | null;
@@ -35,31 +37,6 @@ type AuthenticatedApiContext = {
 };
 
 const authCookieNames = ["access_token", "id_token", "refresh_token"] as const;
-
-const decodeJwtPayload = (token: string) => {
-    const parts = token.split(".");
-    if (parts.length < 2) {
-        throw new Error("invalid token");
-    }
-    let payload = parts[1].replace(/-/g, "+").replace(/_/g, "/");
-    const padding = payload.length % 4;
-    if (padding) {
-        payload = payload.padEnd(payload.length + (4 - padding), "=");
-    }
-    const json = Buffer.from(payload, "base64").toString("utf8");
-    return JSON.parse(json) as Record<string, unknown>;
-};
-
-const isExpired = (token: string, skewSeconds = 30) => {
-    try {
-        const payload = decodeJwtPayload(token);
-        const exp = typeof payload.exp === "number" ? payload.exp : 0;
-        const now = Math.floor(Date.now() / 1000);
-        return exp > 0 && exp <= now + skewSeconds;
-    } catch {
-        return true;
-    }
-};
 
 const refreshTokens = async (refreshToken: string) => {
     const cognito = getServerCognitoConfig();
@@ -107,7 +84,7 @@ export const getValidIdToken = async () => {
             options: { httpOnly: true, secure, path: "/", sameSite: "lax", maxAge: 0 },
         }));
 
-    if (idToken && !isExpired(idToken)) {
+    if (idToken && await verifySessionToken(idToken).catch(() => null)) {
         return { idToken, cookiesToSet: [] as CookieToSet[] };
     }
 
@@ -117,6 +94,7 @@ export const getValidIdToken = async () => {
 
     try {
         const tokens = await refreshTokens(refreshToken);
+        await verifySessionToken(tokens.id_token);
         const cookiesToSet: CookieToSet[] = [
             {
                 name: "access_token",
@@ -156,46 +134,24 @@ export const withAuthCookies = <T extends NextResponse>(response: T, cookiesToSe
 };
 
 export const getAuthenticatedApiContext = async (
-    { allowRestricted = false }: { allowRestricted?: boolean } = {},
+    { allowRestricted = false, requireAdmin = false }: { allowRestricted?: boolean; requireAdmin?: boolean } = {},
 ): Promise<AuthenticatedApiContext> => {
     const { idToken, cookiesToSet } = await getValidIdToken();
-    if (!idToken) {
-        return {
-            accessState: null,
-            cookiesToSet,
-            errorCode: "unauthorized",
-            errorResponse: withAuthCookies(NextResponse.json({ error: "unauthorized" }, { status: 401 }), cookiesToSet),
-            idToken: null,
-            tenantRecord: null,
-            tokenCtx: null,
-        };
-    }
-
+    const deny = (error: NonNullable<AuthenticatedApiContext["errorCode"]>, status: number): AuthenticatedApiContext => ({
+        errorCode: error, errorResponse: withAuthCookies(NextResponse.json({ error }, { status }), cookiesToSet),
+        cookiesToSet, idToken: null, tenantRecord: null, tokenCtx: null, accessState: null,
+    });
+    if (!idToken) return deny("unauthorized", 401);
     const tokenCtx = getTokenUserContext(idToken);
-    if (!tokenCtx) {
-        return {
-            accessState: null,
-            cookiesToSet,
-            errorCode: "missing_tenant",
-            errorResponse: withAuthCookies(NextResponse.json({ error: "missing_tenant" }, { status: 403 }), cookiesToSet),
-            idToken,
-            tenantRecord: null,
-            tokenCtx: null,
-        };
+    if (!tokenCtx) return deny("missing_tenant", 403);
+    let tenantRecord: TenantRecord | null;
+    try {
+        tenantRecord = await getTenantRecord(new DynamoDBClient({ region: resolveAwsRegion() }), getTenantsTableName(), tokenCtx.tenantId);
+    } catch {
+        return deny("workspace_unavailable", 503);
     }
-
-    const tableName = getTenantsTableName();
-    const region = resolveAwsRegion();
-    let tenantRecord: TenantRecord | null = null;
-
-    if (tableName && region) {
-        try {
-            const ddb = new DynamoDBClient({ region });
-            tenantRecord = await getTenantRecord(ddb, tableName, tokenCtx.tenantId);
-        } catch {
-            tenantRecord = null;
-        }
-    }
+    const role = roleForUser(normalizeUsersMap(tenantRecord?.users), tokenCtx.sub);
+    if (!tenantRecord || !role || (requireAdmin && role !== "admin")) return deny("forbidden", 403);
 
     const accessState = getSubscriptionAccessState({
         plan: tenantRecord?.plan,
@@ -219,9 +175,9 @@ export const getAuthenticatedApiContext = async (
                 ),
                 cookiesToSet,
             ),
-            idToken,
-            tenantRecord,
-            tokenCtx,
+            idToken: null,
+            tenantRecord: null,
+            tokenCtx: null,
         };
     }
 

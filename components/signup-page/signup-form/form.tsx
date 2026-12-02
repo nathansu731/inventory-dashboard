@@ -22,6 +22,8 @@ const getSignupErrorMessage = (error: string | null) => {
             return "Check your details and try again.";
         case "TooManyRequestsException":
             return "Too many attempts. Try again shortly.";
+        case "workspace_setup_failed":
+            return "Your login was created, but workspace setup could not finish. Contact support with your signup email.";
         case "signup_failed":
             return "Unable to create account with that email.";
         default:
@@ -31,15 +33,18 @@ const getSignupErrorMessage = (error: string | null) => {
 
 export const SignupFormFields = () => {
     const searchParams = useSearchParams();
+    const requested = searchParams.get("plan");
+    const plan = requested === "launch" || requested === "professional" ? requested : "free";
     const errorMessage = useMemo(() => getSignupErrorMessage(searchParams.get("error")), [searchParams]);
 
     return (
         <form className="p-6 md:p-8" action="/api/auth/signup" method="post" noValidate>
+            <input type="hidden" name="plan" value={plan} />
             <div className="flex flex-col gap-6">
                 <div className="flex flex-col items-center text-center">
                     <h1 className="text-2xl font-bold">Create your account</h1>
                     <p className="text-balance text-muted-foreground">
-                        Sign up to access ARK Forecasting
+                        {plan === "free" ? "Sign up to access ARK Forecasting" : "Start free and review the " + (plan === "launch" ? "Launch" : "Professional") + " plan after confirming your email."}
                     </p>
                 </div>
 

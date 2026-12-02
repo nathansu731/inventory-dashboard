@@ -1,3 +1,4 @@
+import { getAuthenticatedApiContext } from "@/lib/server-auth"
 import crypto from "crypto"
 import { DynamoDBClient } from "@aws-sdk/client-dynamodb"
 import { NextRequest, NextResponse } from "next/server"
@@ -48,6 +49,9 @@ export async function GET(request: NextRequest) {
     return safeRedirect(request, "missing_config")
   }
 
+  const { tokenCtx, errorResponse } = await getAuthenticatedApiContext({ requireAdmin: true })
+  if (errorResponse || !tokenCtx) return errorResponse!
+
   const stateCookie = request.cookies.get(AMAZON_STATE_COOKIE)?.value || ""
   if (!stateCookie) {
     return safeRedirect(request, "state_missing")
@@ -82,7 +86,7 @@ export async function GET(request: NextRequest) {
     statePayload = null
   }
 
-  if (!statePayload) return safeRedirect(request, "state_invalid")
+  if (!statePayload || statePayload.tenantId !== tokenCtx.tenantId || statePayload.requesterSub !== tokenCtx.sub) return safeRedirect(request, "state_invalid")
   if (Date.now() - statePayload.createdAt > 10 * 60 * 1000) return safeRedirect(request, "state_expired")
   if (statePayload.state !== state) return safeRedirect(request, "state_mismatch")
 

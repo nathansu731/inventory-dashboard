@@ -1,5 +1,7 @@
 "use client"
 
+import { isAtRisk } from "@/lib/replenishments"
+
 import { useEffect, useMemo, useState } from "react"
 import Link from "next/link"
 import { usePathname, useRouter, useSearchParams } from "next/navigation"
@@ -99,6 +101,7 @@ const formatCurrency = (value: number | null) =>
     : new Intl.NumberFormat("en-AU", { style: "currency", currency: "AUD", maximumFractionDigits: 0 }).format(value)
 
 const riskClassName = (risk: string) => {
+  if (risk === "Unavailable") return "border-slate-200 text-slate-600"
   if (risk === "Critical") return "border-red-200 bg-red-100 text-red-800"
   if (risk === "High") return "border-orange-200 bg-orange-100 text-orange-800"
   if (risk === "Medium") return "border-yellow-200 bg-yellow-100 text-yellow-800"
@@ -217,8 +220,8 @@ export const ForecastingSummary = () => {
             abcClass: value.ABCclass ?? "C",
             approved: getForecastApproval(approvalMap, sku, value.store),
             horizonForecast: Math.round(forecastBySeries.get(normalizedSeriesKey) ?? 0),
-            risk: String(risk?.risk || "Healthy"),
-            riskReason: risk?.reason || "No active replenishment exception.",
+            risk: String(risk?.risk || "Unavailable"),
+            riskReason: risk?.reason || "No replenishment assessment is available.",
             daysOfCover: typeof risk?.daysOfCover === "number" ? risk.daysOfCover : null,
             onHand: typeof risk?.onHand === "number" ? risk.onHand : null,
             onHandSource: risk?.onHandSource || "unknown",
@@ -275,7 +278,7 @@ export const ForecastingSummary = () => {
       const matchesStore = selectedStore === "all" || row.store === selectedStore
       const matchesException =
         selectedException === "all" ||
-        (selectedException === "risk" && row.risk !== "Healthy") ||
+        (selectedException === "risk" && isAtRisk(row.risk)) ||
         (selectedException === "adjusted" && Boolean(reportSummary?.futureAssumptionsDiagnostics?.actionableOverridesProvided)) ||
         (selectedException === "a-class" && row.abcClass === "A")
       const matchesSearch =
@@ -305,13 +308,13 @@ export const ForecastingSummary = () => {
   const stats = useMemo(() => {
     const approved = rows.filter((row) => row.approved).length
     const aClass = rows.filter((row) => row.abcClass === "A").length
-    const risky = rows.filter((row) => row.risk !== "Healthy").length
+    const risky = rows.filter((row) => isAtRisk(row.risk)).length
     const totalForecast = rows.reduce((sum, row) => sum + row.horizonForecast, 0)
     return {
       totalSeries: rows.length,
       approved,
       aClass,
-      risky,
+      risky: rows.some(row => row.risk !== "Unavailable") ? risky : null,
       totalForecast,
       stores: stores.length,
     }
@@ -368,7 +371,7 @@ export const ForecastingSummary = () => {
           <Card className="gap-2 py-2"><CardHeader><CardDescription>Total Series</CardDescription><CardTitle>{stats.totalSeries}</CardTitle></CardHeader><CardContent className="text-xs text-muted-foreground">{stats.stores} stores covered</CardContent></Card>
           <Card className="gap-2 py-2"><CardHeader><CardDescription>Approved Series</CardDescription><CardTitle>{stats.approved}</CardTitle></CardHeader><CardContent className="text-xs text-muted-foreground">Current approval state across SKU-location rows</CardContent></Card>
           <Card className="gap-2 py-2"><CardHeader><CardDescription>30-Day Planned Demand</CardDescription><CardTitle>{stats.totalForecast.toLocaleString()}</CardTitle></CardHeader><CardContent className="text-xs text-muted-foreground">Baseline forecast plus scenario overrides</CardContent></Card>
-          <Card className="gap-2 py-2"><CardHeader><CardDescription>Inventory Risk Exceptions</CardDescription><CardTitle>{stats.risky}</CardTitle></CardHeader><CardContent className="text-xs text-muted-foreground">Based on stock cover versus lead time</CardContent></Card>
+          <Card className="gap-2 py-2"><CardHeader><CardDescription>Inventory Risk Exceptions</CardDescription><CardTitle>{stats.risky ?? "—"}</CardTitle></CardHeader><CardContent className="text-xs text-muted-foreground">Based on stock cover versus lead time</CardContent></Card>
           <Card className="gap-2 py-2"><CardHeader><CardDescription>A-Class Series</CardDescription><CardTitle>{stats.aClass}</CardTitle></CardHeader><CardContent className="text-xs text-muted-foreground">High-value items for planner focus</CardContent></Card>
         </div>
 

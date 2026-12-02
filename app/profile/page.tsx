@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { AppSidebar } from "@/components/app-sidebar"
 import { SiteHeader } from "@/components/site-header"
 import {
@@ -6,11 +7,6 @@ import {
 } from "@/components/ui/sidebar"
 import {Separator} from "@/components/ui/separator";
 import React from "react";
-import {YourAccountAccess} from "@/components/profile/your-account-access";
-import {RegisterTwoFactorAuth} from "@/components/profile/register-two-factor-auth";
-import {PersonalAccessToken} from "@/components/profile/personal-access-token";
-import {PersonalDetails} from "@/components/profile/personal-details";
-import {ResetPassword} from "@/components/profile/reset-password";
 
 export const metadata = {
     title: 'Profile',
@@ -36,14 +32,13 @@ export default function Page() {
                             <div className="container mx-auto max-w-2xl p-6 space-y-8">
                                 <div className="space-y-2">
                                     <h1 className="text-3xl font-bold">Profile Settings</h1>
-                                    <p className="text-muted-foreground">Manage your account settings and preferences</p>
+                                    <p className="text-muted-foreground">Manage your account and sign-in details.</p>
                                 </div>
                                 <Separator />
-                                <YourAccountAccess/>
-                                <RegisterTwoFactorAuth/>
-                                <PersonalAccessToken/>
-                                <PersonalDetails/>
-                                <ResetPassword/>
+                                <div className="flex flex-col gap-4">
+                                    <Link className="font-medium underline" href="/account-and-subscription">View account and subscription details</Link>
+                                    <Link className="font-medium underline" href="/reset-password">Reset your password by email</Link>
+                                </div>
                             </div>
                         </div>
                     </div>

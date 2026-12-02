@@ -11,10 +11,10 @@ This reflects the current state of the application as implemented in the recent 
 ## 1. Authentication And Tenant Isolation
 
 Implemented controls:
-- API routes require authenticated Cognito tokens before protected actions are allowed.
+- AppSync uses Cognito user-pool authorisation. Dashboard routes also perform direct AWS operations. The shared dashboard helper verifies Cognito ID-token signature, issuer, audience, token use and expiry. It reads the tenant consistently and requires an explicitly active member.
 - Expired ID tokens are refreshed server-side using the refresh token when possible.
 - Invalid or expired auth state is cleared by removing auth cookies.
-- API routes derive the tenant context from the authenticated token and reject requests without a valid tenant.
+- API routes derive tenant context from the token claims. Admin-only actions require the role in the current tenant record.
 - Upload and forecast-start paths validate that raw S3 keys belong to the current tenant before processing.
 
 Key files:
@@ -24,7 +24,7 @@ Key files:
 - `inventory-dashboard/app/api/forecast/start/route.ts`
 
 Practical effect:
-- A user cannot reuse another tenant’s upload key or start a forecast run against another tenant’s raw data prefix.
+- Prefix checks constrain file selection to the resolved tenant. AppSync also checks active membership and the workspace of a run subscription.
 
 ## 2. Subscription And Plan Access Restrictions
 
@@ -64,7 +64,7 @@ Practical effect:
 ## 4. Upload File-Type And Size Restrictions
 
 Implemented controls:
-- Main forecast upload accepts CSV only.
+- Main sales input accepts CSV and recognised accounting exports. MYOB TXT is converted in the browser before the S3 upload.
 - Inventory snapshot upload accepts CSV only.
 - Upload URL API accepts CSV and JSON only where relevant.
 - Content type must match the extension.
@@ -104,29 +104,29 @@ Implemented controls:
 ### Free
 - Max rows: `25,000`
 - Max series: `100`
-- Max history span: `365` days
-- Max points per SKU-location series: `365`
+- Max history span per series: `730` days
+- Max points per SKU-location series: `731`
 - Max stores per dataset: `1`
 
 ### Launch
 - Max rows: `50,000`
 - Max series: `250`
-- Max history span: `365` days
-- Max points per SKU-location series: `365`
+- Max history span per series: `730` days
+- Max points per SKU-location series: `731`
 - Max stores per dataset: `3`
 
 ### Professional
 - Max rows: `150,000`
 - Max series: `1,500`
 - Max history span: `730` days
-- Max points per SKU-location series: `730`
+- Max points per SKU-location series: `731`
 - Max stores per dataset: `6`
 
 ### Enterprise
 - Max rows: `300,000`
 - Max series: `5,000`
 - Max history span: `730` days
-- Max points per SKU-location series: `730`
+- Max points per SKU-location series: `731`
 - Max stores per dataset: unlimited
 
 Key files:
@@ -321,10 +321,7 @@ Not currently implemented:
 - Deep DLP or PII classification
 - Cross-tenant anomaly detection
 
-Current position:
-- For first launch with CSV-only ingestion, the implemented controls are considered a reasonable starting safety posture.
-- Classic antivirus scanning is not currently required if the app remains CSV-only and uploaded content is never executed.
-- Manual review of suspicious tenants or rejected uploads is an acceptable early-stage operational tradeoff.
+The [workspace readiness review](../../docs/product-readiness.md) records open authentication, packaging and runtime work before customer onboarding.
 
 ## 17. Recommended Next Steps
 
@@ -337,7 +334,7 @@ Highest-value next additions after launch:
 ## 18. Summary
 
 The app now enforces:
-- authenticated, tenant-scoped access
+- tenant-prefixed storage and Cognito-protected AppSync access
 - server-side subscription checks
 - role restrictions
 - CSV-only upload safety checks
@@ -349,4 +346,4 @@ The app now enforces:
 - structured user-facing errors and audit trails
 - Copilot grounding and eval-based regression checks
 
-This is a meaningful hardening layer for initial launch, especially while the product remains narrowly scoped to CSV and normalized connector data.
+Production readiness also depends on resolving the open direct-route identity and membership checks above.

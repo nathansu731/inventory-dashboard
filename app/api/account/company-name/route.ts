@@ -1,13 +1,13 @@
 import { NextResponse } from "next/server"
-import { DynamoDBClient } from "@aws-sdk/client-dynamodb"
-import { getTenantsTableName, putTenantRecord, resolveAwsRegion } from "@/lib/tenant-users"
+import { DynamoDBClient, UpdateItemCommand } from "@aws-sdk/client-dynamodb"
+import { getTenantsTableName, resolveAwsRegion } from "@/lib/tenant-users"
 import { getAuthenticatedApiContext, withAuthCookies } from "@/lib/server-auth"
 
 const normalizeCompanyName = (value: unknown) =>
   typeof value === "string" ? value.trim().replace(/\s+/g, " ") : ""
 
 export async function PUT(request: Request) {
-  const { cookiesToSet, errorResponse, tenantRecord, tokenCtx } = await getAuthenticatedApiContext()
+  const { cookiesToSet, errorResponse, tenantRecord, tokenCtx } = await getAuthenticatedApiContext({ requireAdmin: true })
   if (errorResponse) return errorResponse
   if (!tenantRecord || !tokenCtx) {
     return withAuthCookies(NextResponse.json({ error: "missing_tenant" }, { status: 403 }), cookiesToSet)
@@ -29,11 +29,13 @@ export async function PUT(request: Request) {
   }
 
   try {
-    if (companyName) tenantRecord.companyName = companyName
-    else delete tenantRecord.companyName
-    tenantRecord.updatedAt = new Date().toISOString()
-
-    await putTenantRecord(new DynamoDBClient({ region }), tableName, tenantRecord)
+    await new DynamoDBClient({ region }).send(new UpdateItemCommand({
+      TableName: tableName,
+      Key: { tenantId: { S: tokenCtx.tenantId } },
+      UpdateExpression: companyName ? "SET companyName = :name, updatedAt = :now" : "SET updatedAt = :now REMOVE companyName",
+      ConditionExpression: "attribute_exists(tenantId)",
+      ExpressionAttributeValues: { ":now": { S: new Date().toISOString() }, ...(companyName ? { ":name": { S: companyName } } : {}) },
+    }))
 
     return withAuthCookies(NextResponse.json({ companyName: companyName || null }), cookiesToSet)
   } catch {

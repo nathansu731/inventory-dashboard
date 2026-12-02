@@ -1,5 +1,5 @@
-export async function fetchForecastResult<T>(url: string): Promise<T | null> {
-  const res = await fetch(url)
+export async function fetchForecastResult<T>(url: string, signal?: AbortSignal): Promise<T | null> {
+  const res = await fetch(url, { signal })
   if (!res.ok) return null
 
   const json = await res.json()

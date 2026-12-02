@@ -1,15 +1,11 @@
 import { NextResponse } from "next/server"
 
-import {
-  subscriptionPlan,
-  subscriptionRenewsAt,
-  syncBillingState,
-} from "@/lib/billing-sync"
+import { reconcileStripeBilling } from "@/lib/billing-sync"
 import { getAuthenticatedApiContext, withAuthCookies } from "@/lib/server-auth"
 import { stripe } from "@/lib/stripe"
 
 export async function POST(request: Request) {
-  const { cookiesToSet, errorResponse, tenantRecord, tokenCtx } = await getAuthenticatedApiContext({ allowRestricted: true })
+  const { cookiesToSet, errorResponse, tenantRecord, tokenCtx } = await getAuthenticatedApiContext({ allowRestricted: true, requireAdmin: true })
   if (errorResponse) return errorResponse
   if (!tokenCtx || !tenantRecord) {
     return withAuthCookies(NextResponse.json({ error: "missing_tenant" }, { status: 403 }), cookiesToSet)
@@ -55,15 +51,11 @@ export async function POST(request: Request) {
       return withAuthCookies(NextResponse.json({ error: "checkout_session_forbidden" }, { status: 403 }), cookiesToSet)
     }
 
-    const result = await syncBillingState({
+    const result = await reconcileStripeBilling({
       tenantId: tokenCtx.tenantId,
       email: typeof tenantRecord.primaryUserEmail === "string" ? tenantRecord.primaryUserEmail : tokenCtx.email,
       customerId,
       subscriptionId: subscription.id,
-      status: subscription.status,
-      plan: subscriptionPlan(subscription, session.metadata?.plan_key, session.metadata?.plan),
-      renewsAt: subscriptionRenewsAt(subscription),
-      interval: subscription.items.data[0]?.price?.recurring?.interval || session.metadata?.plan_interval,
     })
     return withAuthCookies(NextResponse.json({ synchronized: true, ...result }, {
       headers: { "Cache-Control": "no-store" },

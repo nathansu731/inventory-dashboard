@@ -1,3 +1,5 @@
+import { appsyncRequest } from "@/lib/appsync"
+import { StockCountError, validateStockCounts } from "@/lib/stock-counts"
 import { NextResponse } from "next/server"
 import { clearInventorySnapshot, loadInventorySnapshot, normalizeInventorySnapshotRows, saveInventorySnapshot, type InventorySnapshotSourceType } from "@/lib/inventory-snapshot"
 import { withAuthCookies, getAuthenticatedApiContext } from "@/lib/server-auth"
@@ -77,8 +79,42 @@ export async function POST(request: Request) {
       }),
       cookiesToSet
     )
-  } catch {
+  } catch (error) {
+    if (error instanceof StockCountError) return withAuthCookies(NextResponse.json({ error: error.message }, { status: 409 }), cookiesToSet)
     return withAuthCookies(NextResponse.json({ error: "failed_to_save_inventory_snapshot" }, { status: 500 }), cookiesToSet)
+  }
+}
+
+export async function PATCH(request: Request) {
+  const { cookiesToSet, errorResponse, idToken, tenantRecord, tokenCtx } = await getAuthenticatedApiContext()
+  if (errorResponse || !idToken || !tokenCtx) return errorResponse!
+  const reply = (body: object, status: number) => withAuthCookies(NextResponse.json(body, { status }), cookiesToSet)
+  const payload = await request.json().catch(() => null)
+  if (typeof payload?.runId !== "string" || !payload.runId.trim() ||
+      (payload.expectedKey !== null && typeof payload.expectedKey !== "string")) {
+    return reply({ error: "Open the stock editor from a completed forecast and try again." }, 400)
+  }
+  try {
+    const result = await appsyncRequest(idToken,
+      `query StockCountPairs($runId: ID!) { getSKUsMetadata(runId: $runId) { status result } }`,
+      { runId: payload.runId })
+    const metadata = result?.data?.getSKUsMetadata
+    const pairs = typeof metadata?.result === "string" ? JSON.parse(metadata.result) : metadata?.result
+    if (metadata?.status !== "success" || !pairs || typeof pairs !== "object" || Array.isArray(pairs)) {
+      return reply({ error: "The selected forecast's items could not be loaded. Reopen the shortlist and try again." }, 422)
+    }
+    const rows = validateStockCounts(payload.rows, pairs, new Date().toISOString().slice(0, 10))
+    const limits = getPlanFileGuardrailLimits(normalizeTenantPlan(tenantRecord?.plan))
+    await saveInventorySnapshot({
+      tenantId: tokenCtx.tenantId, rows, sourceType: "manual",
+      merge: { expectedKey: payload.expectedKey, maxStores: limits.maxStores },
+    })
+    return reply({ savedCount: rows.length }, 200)
+  } catch (error) {
+    if (error instanceof StockCountError) {
+      return reply({ error: error.message, code: error.code }, error.code === "INVALID_COUNT" ? 400 : 409)
+    }
+    return reply({ error: "Could not save stock counts. Your entries are still here. Try again." }, 503)
   }
 }
 

@@ -22,6 +22,9 @@ const isPublicPath = (pathname: string) => {
 export function middleware(req: NextRequest) {
     const { pathname } = req.nextUrl;
 
+    // EventBridge uses the worker token validated by this POST handler.
+    if (req.method === "POST" && pathname === "/api/internal/data-sources/run-due") return NextResponse.next();
+
     if (isPublicPath(pathname)) {
         return NextResponse.next();
     }

@@ -115,7 +115,7 @@ type ReplenishmentSignalItem = {
     daysOfCover?: number | null
     horizonDemand?: number
     predictedStockoutDate?: string | null
-    recommendedReorderQty?: number
+    recommendedReorderQty?: number | null
     reorderByDate?: string | null
 }
 
@@ -140,7 +140,7 @@ type ValidationRow = {
     daysOfCover: number | null
     horizonDemand: number
     predictedStockoutDate: string | null
-    recommendedReorderQty: number
+    recommendedReorderQty: number | null
     action: string
 }
 
@@ -249,13 +249,13 @@ const buildValidationRows = (
             mae: toFiniteNumber(item.metrics?.mae, 0),
             rmse: toFiniteNumber(item.metrics?.rmse, 0),
             windows: toFiniteNumber(item.windows, 0),
-            risk: replenishment?.risk ?? "Healthy",
+            risk: replenishment?.risk ?? "Unavailable",
             daysOfCover: typeof replenishment?.daysOfCover === "number" && Number.isFinite(replenishment.daysOfCover)
                 ? replenishment.daysOfCover
                 : null,
             horizonDemand: toFiniteNumber(replenishment?.horizonDemand, 0),
             predictedStockoutDate: replenishment?.predictedStockoutDate ?? null,
-            recommendedReorderQty: toFiniteNumber(replenishment?.recommendedReorderQty, 0),
+            recommendedReorderQty: replenishment?.recommendedReorderQty ?? null,
             action: "Monitor only",
         }
         row.action = getAction(row)
@@ -827,7 +827,7 @@ export const KpiNavigator = () => {
                                         </div>
                                         <div>
                                             <p className="text-muted-foreground">Recommended reorder</p>
-                                            <p className="font-medium">{selectedValidationRow ? compactNumber(selectedValidationRow.recommendedReorderQty) : "--"}</p>
+                                            <p className="font-medium">{selectedValidationRow?.recommendedReorderQty != null ? compactNumber(selectedValidationRow.recommendedReorderQty) : "--"}</p>
                                         </div>
                                         <div>
                                             <p className="text-muted-foreground">Action</p>

@@ -1,3 +1,4 @@
+import { completeWorkspaceSignIn } from "@/lib/cognito-session";
 import { NextRequest } from "next/server";
 import { CognitoIdentityProviderClient, InitiateAuthCommand } from "@aws-sdk/client-cognito-identity-provider";
 import crypto from "crypto";
@@ -9,7 +10,7 @@ export async function POST(req: NextRequest) {
     const username = formData.get("username");
     const password = formData.get("password");
     const requestedPath = String(formData.get("next") || "");
-    const nextPath = requestedPath.startsWith("/") && !requestedPath.startsWith("//") ? requestedPath : "/overview";
+    const nextPath = requestedPath.startsWith("/") && !/[\\\u0000-\u0020]/.test(requestedPath) && !requestedPath.startsWith("//") ? requestedPath : "/overview";
     const loginError = (error: string) => {
         const url = new URL(`/login?error=${encodeURIComponent(error)}`, req.url);
         url.searchParams.set("next", nextPath);
@@ -60,7 +61,14 @@ export async function POST(req: NextRequest) {
         return loginError("auth_challenge");
     }
 
-    const response = redirectAfterPost(new URL(nextPath, req.url));
+    let onboarding;
+    try {
+        onboarding = await completeWorkspaceSignIn(tokens.IdToken);
+    } catch {
+        return loginError("workspace_access");
+    }
+
+    const response = redirectAfterPost(new URL(nextPath === "/overview" && onboarding ? onboarding : nextPath, req.url));
     response.cookies.set("access_token", tokens.AccessToken, {
         httpOnly: true,
         secure: process.env.NODE_ENV === "production",

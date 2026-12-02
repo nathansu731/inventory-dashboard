@@ -12,8 +12,8 @@ import React from "react"
 type ForecastChartRow = {
     period: string
     forecast: number
-    lower80: number
-    upper80: number
+    lower80: number | null
+    upper80: number | null
     seriesCount: number
 }
 
@@ -23,7 +23,7 @@ type SkuTableRow = {
     store: string
     abcClass: string
     forecastMethod: string
-    forecastDemand: number
+    forecastDemand: number | null
     riskLevel: string
 }
 
@@ -36,6 +36,7 @@ type DashboardChartAndTableProps = {
     setSelectedCategory: React.Dispatch<React.SetStateAction<string>>,
     openSkuModal: (seriesKey: string) => void,
     getRiskBadgeColor: (risk: string) => "destructive" | "default" | "secondary";
+    horizonDays: number
     chartData: ForecastChartRow[]
     tableData: SkuTableRow[]
     categories: string[]
@@ -51,16 +52,17 @@ export const DashboardChartAndTable = ({
     openSkuModal,
     getRiskBadgeColor,
     chartData,
+    horizonDays,
     tableData,
     categories,
 }: DashboardChartAndTableProps) => {
     return (
         <Card className="mb-6">
             <CardHeader>
-                <div className="flex items-center justify-between">
+                <div className="flex flex-wrap items-center justify-between gap-3">
                     <div>
                         <CardTitle>Demand Forecast Overview</CardTitle>
-                        <p className="text-sm text-gray-600 mt-1">30-day aggregated forecast horizon with uncertainty bands</p>
+                        <p className="text-sm text-gray-600 mt-1">{horizonDays}-day forecast for the selected stores and risk levels</p>
                     </div>
                     <div className="flex items-center gap-2">
                         <Button
@@ -83,7 +85,9 @@ export const DashboardChartAndTable = ({
                 </div>
             </CardHeader>
             <CardContent>
-                {viewMode === "chart" ? (
+                {viewMode === "chart" && !chartData.length ? (
+                    <p className="py-6 text-sm text-muted-foreground">No forecast points match these filters.</p>
+                ) : viewMode === "chart" ? (
                     <ChartContainer
                         config={{
                             forecast: {
@@ -148,8 +152,8 @@ export const DashboardChartAndTable = ({
                                 />
                             </div>
                             <Select value={selectedCategory} onValueChange={setSelectedCategory}>
-                                <SelectTrigger className="w-48">
-                                    <SelectValue placeholder="Select category" />
+                                <SelectTrigger className="w-48" aria-label="Table store">
+                                    <SelectValue placeholder="Select store" />
                                 </SelectTrigger>
                                 <SelectContent>
                                     <SelectItem value="all">All Stores</SelectItem>
@@ -168,11 +172,14 @@ export const DashboardChartAndTable = ({
                                     <TableHead>Store</TableHead>
                                     <TableHead>ABC Class</TableHead>
                                     <TableHead>Forecast Method</TableHead>
-                                    <TableHead>30d Forecast</TableHead>
+                                    <TableHead>{horizonDays}d Forecast</TableHead>
                                     <TableHead>Risk Level</TableHead>
                                 </TableRow>
                             </TableHeader>
                             <TableBody>
+                                {!tableData.length && <TableRow><TableCell colSpan={6} className="py-6 text-center text-muted-foreground">
+                                    No SKU and store combinations match these filters.
+                                </TableCell></TableRow>}
                                 {tableData.map((item) => (
                                     <TableRow
                                         key={item.seriesKey}
@@ -183,7 +190,7 @@ export const DashboardChartAndTable = ({
                                         <TableCell>{item.store}</TableCell>
                                         <TableCell>{item.abcClass}</TableCell>
                                         <TableCell>{item.forecastMethod}</TableCell>
-                                        <TableCell>{item.forecastDemand.toLocaleString()}</TableCell>
+                                        <TableCell>{item.forecastDemand?.toLocaleString() ?? "—"}</TableCell>
                                         <TableCell>
                                             <Badge variant={getRiskBadgeColor(item.riskLevel)}>{item.riskLevel}</Badge>
                                         </TableCell>

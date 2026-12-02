@@ -31,6 +31,7 @@ export async function POST(req: Request) {
 
     const body = await req.json();
     const {
+        requestId,
         s3Bucket,
         s3Key: requestedS3Key,
         originalFilename,
@@ -141,7 +142,7 @@ export async function POST(req: Request) {
         }
     }
 
-    if (!tenantId || !isTenantScopedRawKey(tenantId, requestedS3Key)) {
+    if (!tenantId || s3Bucket !== process.env.S3_RAW_BUCKET || typeof requestedS3Key !== "string" || !isTenantScopedRawKey(tenantId, requestedS3Key)) {
         return rejectRequest({
             code: "UPLOAD_KEY_NOT_ALLOWED",
             error: "The selected upload does not belong to this workspace. Re-upload the file from this account and try again.",
@@ -194,6 +195,7 @@ export async function POST(req: Request) {
     try {
         const json = await appsyncRequest(idToken, query, {
             input: {
+                ...(requestId ? { requestId } : {}),
                 s3Bucket,
                 s3Key,
                 originalFilename,

@@ -51,6 +51,8 @@ export type AccountingExportStats = {
   files: number
   linesRead: number
   linesUsed: number
+  eligibleNetUnits: number
+  forecastUnits: number
   creditLines: number
   descriptionSkuLines: number
   skippedNoItemCode: number
@@ -80,7 +82,7 @@ export type AccountingExportResult =
       storeOptions: AccountingExportStoreOption[]
       storeField: string | null
     }
-  | { ok: false; message: string }
+  | { ok: false; message: string; canUseDescriptions?: boolean }
 
 export type AccountingExportFile = { name: string; text: string }
 
@@ -89,6 +91,7 @@ type Row = string[]
 type ParsedFile = { name: string; header: Row; body: Row[] }
 
 type SaleLine = {
+  fromDescription: boolean
   date: string
   sku: string
   store: string
@@ -342,6 +345,8 @@ const emptyStats = (source: AccountingExportSource, files: number): AccountingEx
   files,
   linesRead: 0,
   linesUsed: 0,
+  eligibleNetUnits: 0,
+  forecastUnits: 0,
   creditLines: 0,
   descriptionSkuLines: 0,
   skippedNoItemCode: 0,
@@ -497,6 +502,33 @@ const myobStores = (files: ParsedFile[], requested: string | null | undefined) =
   return { options, chosen, resolver, label: chosen ? options.find((option) => option.value === chosen)?.label ?? null : null }
 }
 
+// Compare all eligible lines of each invoice before accepting overlapping exports.
+class InvoiceOverlapError extends Error {}
+
+const collectFileSales = (
+  invoices: Map<string, SaleLine[]>, seen: Map<string, string>, lines: SaleLine[],
+  stats: AccountingExportStats, multipleFiles: boolean,
+) => {
+  for (const [key, sales] of invoices) {
+    if (!key && multipleFiles) throw new InvoiceOverlapError("Some sales have no invoice number. Upload one complete file or include invoice numbers in every export.")
+    const signature = multipleFiles ? JSON.stringify(sales.map((line) => JSON.stringify(line)).sort()) : ""
+    const previous = seen.get(key)
+    if (previous !== undefined) {
+      if (previous !== signature) throw new InvoiceOverlapError("The exports contain different sales lines for the same invoice. Export non-overlapping ranges or select one complete current copy.")
+      stats.duplicateInvoicesSkipped += 1
+      stats.descriptionSkuLines -= sales.filter((line) => line.fromDescription).length
+      continue
+    }
+    if (key && multipleFiles) seen.set(key, signature)
+    for (const line of sales) {
+      lines.push(line)
+      stats.linesUsed += 1
+      stats.eligibleNetUnits += line.quantity
+      if (line.quantity < 0) stats.creditLines += 1
+    }
+  }
+}
+
 const extractXeroLines = (
   files: ParsedFile[],
   storeResolver: StoreResolver | null,
@@ -505,8 +537,7 @@ const extractXeroLines = (
   warnings: string[],
 ): SaleLine[] => {
   const lines: SaleLine[] = []
-  const seenInvoices = new Set<string>()
-  const skippedDuplicateKeys = new Set<string>()
+  const seenInvoices = new Map<string, string>()
 
   for (const file of files) {
     const { header, body } = file
@@ -523,23 +554,15 @@ const extractXeroLines = (
     }
     const dayFirst = inferDayFirst(body.map((row) => cellAt(row, col.date)))
     const storeOf = storeResolver ? storeResolver(file) : null
-    const invoicesInFile = new Set<string>()
+    const invoicesInFile = new Map<string, SaleLine[]>()
 
+    const exportedInvoices = new Set<string>()
     for (const row of body) {
       stats.linesRead += 1
       const type = cellAt(row, col.type)
       const invoiceNumber = cellAt(row, col.invoice)
       const invoiceKey = invoiceNumber ? `${type.toLowerCase()}|${invoiceNumber}` : ""
-      if (invoiceKey) {
-        if (seenInvoices.has(invoiceKey) && !invoicesInFile.has(invoiceKey)) {
-          if (!skippedDuplicateKeys.has(`${file.name}|${invoiceKey}`)) {
-            skippedDuplicateKeys.add(`${file.name}|${invoiceKey}`)
-            stats.duplicateInvoicesSkipped += 1
-          }
-          continue
-        }
-        invoicesInFile.add(invoiceKey)
-      }
+      if (invoiceKey) exportedInvoices.add(invoiceKey)
 
       if (/bill|purchase|payable/i.test(type)) {
         stats.skippedNotSale += 1
@@ -562,8 +585,10 @@ const extractXeroLines = (
       const sku = resolveSku(cellAt(row, col.item), cellAt(row, col.description), options, stats)
       if (!sku) continue
       const quantity = /credit/i.test(type) ? -Math.abs(rawQuantity) : rawQuantity
-      if (quantity < 0) stats.creditLines += 1
-      lines.push({
+      const invoiceLines = invoicesInFile.get(invoiceKey) ?? []
+      invoicesInFile.set(invoiceKey, invoiceLines)
+      invoiceLines.push({
+        fromDescription: !cellAt(row, col.item),
         date,
         sku,
         store: storeOf ? storeOf(row) : "",
@@ -574,11 +599,10 @@ const extractXeroLines = (
           rawQuantity,
         ),
       })
-      stats.linesUsed += 1
     }
 
-    for (const key of invoicesInFile) seenInvoices.add(key)
-    if (invoicesInFile.size === 500) {
+    collectFileSales(invoicesInFile, seenInvoices, lines, stats, files.length > 1)
+    if (exportedInvoices.size === 500) {
       warnings.push(
         `${file.name} contains exactly 500 invoices. Xero may limit each export, so export the remaining date ranges and upload all the files together.`,
       )
@@ -594,8 +618,7 @@ const extractMyobLines = (
   stats: AccountingExportStats,
 ): SaleLine[] => {
   const lines: SaleLine[] = []
-  const seenInvoices = new Set<string>()
-  const skippedDuplicateKeys = new Set<string>()
+  const seenInvoices = new Map<string, string>()
 
   for (const file of files) {
     const { header, body } = file
@@ -613,36 +636,32 @@ const extractMyobLines = (
     }
     const dayFirst = inferDayFirst(body.map((row) => cellAt(row, col.date)))
     const storeOf = storeResolver ? storeResolver(file) : null
-    const invoicesInFile = new Set<string>()
+    const invoicesInFile = new Map<string, SaleLine[]>()
     let blockDate = ""
     let blockInvoice = ""
+    let blockStatus = ""
 
     for (const row of body) {
       if (row.length === 0) {
         blockDate = ""
         blockInvoice = ""
+        blockStatus = ""
         continue
       }
       if (row.length === 1 && isBracesLine(row[0])) continue
       stats.linesRead += 1
 
-      const invoiceNumber = cellAt(row, col.invoice) || blockInvoice
-      const rawDate = cellAt(row, col.date) || blockDate
-      blockInvoice = invoiceNumber
-      blockDate = rawDate
-
-      if (invoiceNumber) {
-        if (seenInvoices.has(invoiceNumber) && !invoicesInFile.has(invoiceNumber)) {
-          if (!skippedDuplicateKeys.has(`${file.name}|${invoiceNumber}`)) {
-            skippedDuplicateKeys.add(`${file.name}|${invoiceNumber}`)
-            stats.duplicateInvoicesSkipped += 1
-          }
-          continue
-        }
-        invoicesInFile.add(invoiceNumber)
+      const lineInvoice = cellAt(row, col.invoice)
+      if (lineInvoice && lineInvoice !== blockInvoice) {
+        blockStatus = ""
+        blockDate = ""
       }
-
-      if (/^(q|o)$|quote|order/i.test(cellAt(row, col.status))) {
+      const invoiceNumber = lineInvoice || blockInvoice
+      const rawDate = cellAt(row, col.date) || blockDate
+      blockDate = rawDate
+      blockInvoice = invoiceNumber
+      blockStatus = cellAt(row, col.status) || blockStatus
+      if (/^(q|o)$|quote|order/i.test(blockStatus)) {
         stats.skippedStatus += 1
         continue
       }
@@ -658,19 +677,20 @@ const extractMyobLines = (
       }
       const sku = resolveSku(cellAt(row, col.item), cellAt(row, col.description), options, stats)
       if (!sku) continue
-      if (quantity < 0) stats.creditLines += 1
       const lineTotal = parseExportNumber(cellAt(row, col.total)) ?? parseExportNumber(cellAt(row, col.incTaxTotal))
       const unitAmount = parseExportNumber(cellAt(row, col.price)) ?? parseExportNumber(cellAt(row, col.incTaxPrice))
-      lines.push({
+      const invoiceLines = invoicesInFile.get(invoiceNumber) ?? []
+      invoicesInFile.set(invoiceNumber, invoiceLines)
+      invoiceLines.push({
+        fromDescription: !cellAt(row, col.item),
         date,
         sku,
         store: storeOf ? storeOf(row) : "",
         quantity,
         unitPrice: unitPriceFrom(lineTotal, unitAmount, quantity),
       })
-      stats.linesUsed += 1
     }
-    for (const key of invoicesInFile) seenInvoices.add(key)
+    collectFileSales(invoicesInFile, seenInvoices, lines, stats, files.length > 1)
   }
   return lines
 }
@@ -742,9 +762,11 @@ const buildCanonicalCsv = (lines: SaleLine[], hasStore: boolean, stats: Accounti
     : [ACCOUNTING_EXPORT_OUTPUT.dateColumn, ACCOUNTING_EXPORT_OUTPUT.skuColumn, ACCOUNTING_EXPORT_OUTPUT.quantityColumn, ACCOUNTING_EXPORT_OUTPUT.priceColumn]
   const body = output.map((row) => {
     const price = row.price === null ? "" : row.price.toFixed(2)
+    const quantity = formatNumber(row.quantity)
+    stats.forecastUnits += Number(quantity)
     const cells = hasStore
-      ? [row.date, csvCell(row.sku), csvCell(row.store), formatNumber(row.quantity), price]
-      : [row.date, csvCell(row.sku), formatNumber(row.quantity), price]
+      ? [row.date, csvCell(row.sku), csvCell(row.store), quantity, price]
+      : [row.date, csvCell(row.sku), quantity, price]
     return cells.join(",")
   })
 
@@ -786,10 +808,15 @@ export const convertAccountingExports = (
   const stats = emptyStats(source, files.length)
   stats.storeSource = stores.label
   const warnings: string[] = []
-  const lines =
-    source === "xero_invoices"
+  let lines: SaleLine[]
+  try {
+    lines = source === "xero_invoices"
       ? extractXeroLines(parsed, stores.resolver, options, stats, warnings)
       : extractMyobLines(parsed, stores.resolver, options, stats)
+  } catch (error) {
+    if (error instanceof InvoiceOverlapError) return { ok: false, message: error.message }
+    throw error
+  }
 
   if (lines.length === 0) {
     const reasons: string[] = []
@@ -803,6 +830,7 @@ export const convertAccountingExports = (
         : ""
     return {
       ok: false,
+      canUseDescriptions: Boolean(hint),
       message: `No usable item sales were found in ${ACCOUNTING_EXPORT_LABELS[source]}${reasons.length ? ` (${reasons.join("; ")})` : ""}. Forecasting needs sales lines that use inventory item codes.${hint}`,
     }
   }

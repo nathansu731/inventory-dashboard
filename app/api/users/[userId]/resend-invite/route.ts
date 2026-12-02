@@ -5,7 +5,7 @@ import {
   getTenantRecord,
   getTenantsTableName,
   normalizeUsersMap,
-  putTenantRecord,
+  saveTenantUsers,
   resolveAwsRegion,
   roleForUser,
 } from "@/lib/tenant-users"
@@ -77,9 +77,7 @@ export async function POST(_request: Request, { params }: { params: Promise<{ us
     ...target,
     updatedAt: now,
   }
-  tenantRecord.users = users
-  tenantRecord.updatedAt = now
-  await putTenantRecord(ddb, tableName, tenantRecord)
+  await saveTenantUsers(ddb, tableName, tenantRecord, users, now)
 
   return withCookies(NextResponse.json({ ok: true }), ctx.cookiesToSet)
 }

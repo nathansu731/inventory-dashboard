@@ -1,5 +1,8 @@
 # Forecast Run Lifecycle
 
+A baseline begins with a transaction for its usage, source snapshot, run and optional request marker. The run insert wakes a stream consumer that forwards the job to SQS. Repeating a request ID recovers the same run. See the [cross-repository flow](../../docs/data-flow.md).
+
+
 This document describes the current end-to-end lifecycle of a forecast run across ingestion, orchestration, artifact generation, and frontend consumption.
 
 ## Purpose
@@ -13,9 +16,9 @@ The forecast lifecycle is the main operating flow of the product:
 ## Lifecycle Summary
 
 At a high level:
-1. The tenant uploads a CSV or syncs a connected source.
+1. The tenant uploads a mapped CSV or recognised accounting export. An existing configured connector can supply a normalised import.
 2. The app validates the input and stores it in raw S3.
-3. The forecast start route creates a snapshot and forecast run.
+3. The forecast start route calls the orchestrator, which creates the snapshot and forecast run.
 4. The orchestration layer executes the selected model and mode.
 5. Run artifacts are written to the artifact bucket.
 6. Notifications and summaries are generated.

@@ -14,7 +14,7 @@ import {
   normalizeTenantPlan,
   normalizeRole,
   normalizeUsersMap,
-  putTenantRecord,
+  saveTenantUsers,
   resolveAwsRegion,
   roleForUser,
   seatLimitForPlan,
@@ -74,29 +74,6 @@ export async function GET() {
   }
 
   const users = normalizeUsersMap(tenantRecord.users)
-  const now = new Date().toISOString()
-  const existingCurrentUser = users[ctx.tokenCtx.sub]
-  if ((!existingCurrentUser && ctx.tokenCtx.email) || existingCurrentUser?.inviteState !== "accepted" || existingCurrentUser?.isActive === false || existingCurrentUser?.isDeleted) {
-    users[ctx.tokenCtx.sub] = {
-      userId: ctx.tokenCtx.sub,
-      email: ctx.tokenCtx.email || existingCurrentUser?.email || "",
-      firstName: ctx.tokenCtx.firstName || existingCurrentUser?.firstName || "",
-      lastName: ctx.tokenCtx.lastName || existingCurrentUser?.lastName || "",
-      role: existingCurrentUser?.role || "admin",
-      inviteState: "accepted",
-      isActive: true,
-      isDeleted: false,
-      createdAt: existingCurrentUser?.createdAt || now,
-      updatedAt: now,
-      invitedBySub: existingCurrentUser?.invitedBySub,
-      invitedByEmail: existingCurrentUser?.invitedByEmail,
-      acceptedAt: existingCurrentUser?.acceptedAt || now,
-    }
-    tenantRecord.users = users
-    tenantRecord.updatedAt = now
-    await putTenantRecord(ddb, tableName, tenantRecord)
-  }
-
   const currentUserRole = roleForUser(users, ctx.tokenCtx.sub)
   const plan = normalizeTenantPlan(tenantRecord.plan)
   const seatLimit = seatLimitForPlan(plan)
@@ -228,9 +205,7 @@ export async function POST(request: Request) {
   }
 
   users[sub] = created
-  tenantRecord.users = users
-  tenantRecord.updatedAt = now
-  await putTenantRecord(ddb, tableName, tenantRecord)
+  await saveTenantUsers(ddb, tableName, tenantRecord, users, now)
 
   return withCookies(NextResponse.json(formatUser(created), { status: 201 }), ctx.cookiesToSet)
 }

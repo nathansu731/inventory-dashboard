@@ -14,38 +14,13 @@ import { useProjectionDiagnostics } from "@/hooks/use-projection-diagnostics"
 import { Badge } from "@/components/ui/badge"
 import { extractFailureReason, formatRunStatusLabel } from "@/lib/run-status"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
-import {
-  buildForecastSeriesKey,
-  getForecastMetadataDisplaySku,
-  getForecastMetadataDisplayStore,
-} from "@/lib/forecast-metadata"
+import { buildForecastSeriesKey, getForecastMetadata, type ForecastMetadataEntry } from "@/lib/forecast-metadata"
+import { buildDashboardView, dashboardWmape, type DailyForecast, type DashboardSignal, type ForecastMetricItem, type SeriesValidation } from "@/lib/dashboard-view"
 import {
   buildReplenishmentException,
   type ReplenishmentException,
 } from "@/lib/replenishment-exceptions"
-import type { ReplenishmentRiskTier, ReplenishmentRow } from "@/lib/replenishments"
-import { resolveWmape } from "@/lib/forecast-metrics"
-
-type SkuMetadata = {
-  sku?: string
-  store?: string
-  skuDesc?: string
-  forecastMethod?: string
-  ABCclass?: string
-  ABCpercentage?: number
-  isApproved?: boolean
-}
-
-type DailyForecast = {
-  sku: string
-  store?: string
-  date: string
-  forecast: number
-  lower80?: number
-  upper80?: number
-  lower95?: number
-  upper95?: number
-}
+import type { ReplenishmentRow } from "@/lib/replenishments"
 
 type ReportSummary = {
   totalSkus: number
@@ -67,30 +42,12 @@ type ReportSummary = {
   }
   validation?: {
     selectedModel?: {
+      perSeries?: SeriesValidation[]
       metrics?: {
         wmape?: number
       }
     }
   }
-}
-
-type ReplenishmentSignalItem = {
-  sku?: string
-  store?: string
-  risk?: ReplenishmentRiskTier
-  daysOfCover?: number | null
-  horizonDemand?: number
-  predictedStockoutDate?: string | null
-  recommendedReorderQty?: number
-  reorderByDate?: string | null
-  reason?: string
-  onHandSource?: "provided" | "estimated" | "unknown"
-}
-
-type ForecastMetricItem = {
-  periods?: string[]
-  demand?: Record<string, number | null>
-  forecastBaseline?: Record<string, number | null>
 }
 
 type ForecastValuesPayload = {
@@ -123,37 +80,57 @@ export const DashboardBody = () => {
   const [selectedMetricInsight, setSelectedMetricInsight] = useState<DashboardMetricInsight | null>(null)
   const [isMetricModalOpen, setIsMetricModalOpen] = useState(false)
 
-  const [metadata, setMetadata] = useState<Record<string, SkuMetadata>>({})
+  const [metadata, setMetadata] = useState<Record<string, ForecastMetadataEntry>>({})
   const [dailyForecasts, setDailyForecasts] = useState<DailyForecast[]>([])
   const [reportSummary, setReportSummary] = useState<ReportSummary | null>(null)
   const [forecastItems, setForecastItems] = useState<ForecastMetricItem[]>([])
-  const [replenishmentSignals, setReplenishmentSignals] = useState<ReplenishmentSignalItem[]>([])
+  const days = Number.parseInt(timeRange, 10)
+  const [signalResult, setSignalResult] = useState<{ days: number; items: DashboardSignal[] | null } | null>(null)
+  const [signalRetry, setSignalRetry] = useState(0)
+  const signalsFailed = signalResult?.days === days && signalResult.items === null
+  const [portfolioLoading, setPortfolioLoading] = useState(true)
+  const [portfolioError, setPortfolioError] = useState(false)
   const [notifications, setNotifications] = useState<ApiNotification[]>([])
   const projectionDiagnostics = useProjectionDiagnostics()
 
   useEffect(() => {
     const loadDashboardData = async () => {
-      const [meta, daily, summary, values, signals, notificationsRes] = await Promise.all([
-        fetchForecastResult<Record<string, SkuMetadata>>("/api/get-skus-metadata"),
+      const [meta, daily, summary, values, notificationsRes] = await Promise.all([
+        fetchForecastResult<Record<string, ForecastMetadataEntry>>("/api/get-skus-metadata"),
         fetchForecastResult<DailyForecast[]>("/api/get-daily-forecasts"),
         fetchForecastResult<ReportSummary>("/api/get-report-summary"),
         fetchForecastResult<ForecastValuesPayload>("/api/get-merged-sku-forecast-values"),
-        fetchForecastResult<{ items?: ReplenishmentSignalItem[] }>("/api/get-replenishment-signals"),
         fetch("/api/list-notifications?limit=8", { cache: "no-store" }).then((res) => (res.ok ? res.json() : null)),
       ])
 
       if (meta) setMetadata(meta)
       if (Array.isArray(daily)) {
-        setDailyForecasts(daily)
+        setDailyForecasts(daily.filter(row => row?.sku && /^\d{4}-\d{2}-\d{2}$/.test(row.date) &&
+          Number.isFinite(Date.parse(row.date)) && row.forecast != null && Number.isFinite(Number(row.forecast)))
+          .map(row => ({ ...row, forecast: Number(row.forecast),
+            lower80: row.lower80 != null ? Number(row.lower80) : undefined,
+            upper80: row.upper80 != null ? Number(row.upper80) : undefined,
+          })))
       }
       if (summary) setReportSummary(summary)
       setForecastItems(values?.items ?? [])
-      setReplenishmentSignals(Array.isArray(signals?.items) ? signals.items : [])
       setNotifications(((notificationsRes?.items ?? []) as ApiNotification[]))
     }
 
-    loadDashboardData()
+    void loadDashboardData().catch(() => setPortfolioError(true)).finally(() => setPortfolioLoading(false))
   }, [])
+
+  useEffect(() => {
+    const controller = new AbortController()
+    const load = async () => {
+      const result = await fetchForecastResult<{ items?: DashboardSignal[] }>(
+        `/api/get-replenishment-signals?horizon=${days}`, controller.signal
+      ).catch(() => null)
+      if (!controller.signal.aborted) setSignalResult({ days, items: Array.isArray(result?.items) ? result.items : null })
+    }
+    void load()
+    return () => controller.abort()
+  }, [days, signalRetry])
 
   const getRiskBadgeColor = (risk: string) => {
     switch (risk.toLowerCase()) {
@@ -162,6 +139,7 @@ export const DashboardBody = () => {
         return "destructive"
       case "medium":
         return "default"
+      case "healthy":
       case "low":
         return "secondary"
       default:
@@ -187,156 +165,58 @@ export const DashboardBody = () => {
     setIsModalOpen(true)
   }
 
-  const chartData = useMemo(() => {
-    const byDate = new Map<string, { forecast: number; lower80: number; upper80: number; seriesCount: number }>()
-    for (const row of dailyForecasts) {
-      const current = byDate.get(row.date) ?? { forecast: 0, lower80: 0, upper80: 0, seriesCount: 0 }
-      current.forecast += Number(row.forecast ?? 0)
-      current.lower80 += Number(row.lower80 ?? 0)
-      current.upper80 += Number(row.upper80 ?? 0)
-      current.seriesCount += 1
-      byDate.set(row.date, current)
-    }
-    return Array.from(byDate.entries())
-      .sort((a, b) => a[0].localeCompare(b[0]))
-      .map(([date, value]) => ({
-        period: new Date(date).toLocaleDateString("en-AU", { day: "2-digit", month: "short" }),
-        forecast: Number(value.forecast.toFixed(2)),
-        lower80: Number(value.lower80.toFixed(2)),
-        upper80: Number(value.upper80.toFixed(2)),
-        seriesCount: value.seriesCount,
-      }))
-  }, [dailyForecasts])
-
-  const skuForecastTotals = useMemo(() => {
-    const totals: Record<string, number> = {}
-    for (const row of dailyForecasts) {
-      if (!row.sku) continue
-      const seriesKey = buildForecastSeriesKey(row.sku, row.store)
-      totals[seriesKey] = (totals[seriesKey] ?? 0) + Number(row.forecast ?? 0)
-    }
-    return totals
-  }, [dailyForecasts])
-
-  const replenishmentBySeries = useMemo(() => {
-    const entries = new Map<string, ReplenishmentSignalItem>()
-    for (const item of replenishmentSignals) {
-      entries.set(buildForecastSeriesKey(item.sku, item.store), item)
-    }
-    return entries
-  }, [replenishmentSignals])
-
-  const categories = useMemo(() => {
-    const stores = new Set<string>()
-    Object.values(metadata).forEach((item) => {
-      if (item.store) stores.add(item.store)
-    })
-    return Array.from(stores).sort()
-  }, [metadata])
+  const view = useMemo(() => buildDashboardView(metadata, dailyForecasts,
+    signalResult?.days === days ? signalResult.items ?? [] : [], forecastItems,
+    { store: selectedCategory, risk: riskLevelFilter, days }),
+  [metadata, dailyForecasts, signalResult, forecastItems, selectedCategory, riskLevelFilter, days])
 
   const tableData = useMemo(() => {
-    const rows = Object.entries(metadata).map(([sku, meta]) => {
-      const abcClass = meta.ABCclass || "C"
-      const replenishment = replenishmentBySeries.get(sku)
-      const riskLevel = String(replenishment?.risk || (abcClass === "A" ? "High" : abcClass === "B" ? "Medium" : "Low"))
-      return {
-        seriesKey: sku,
-        sku: getForecastMetadataDisplaySku(sku, meta),
-        store: getForecastMetadataDisplayStore(sku, meta),
-        abcClass,
-        forecastMethod: meta.forecastMethod ?? "-",
-        forecastDemand: Math.round(skuForecastTotals[sku] ?? 0),
-        riskLevel,
-      }
-    })
+    const term = searchTerm.trim().toLowerCase()
+    return view.rows.filter(row => row.sku.toLowerCase().includes(term) || row.store.toLowerCase().includes(term))
+  }, [view, searchTerm])
 
-    return rows.filter((row) => {
-      const matchesCategory = selectedCategory === "all" || row.store === selectedCategory
-      const normalizedRisk = row.riskLevel.toLowerCase()
-      const matchesRisk =
-        riskLevelFilter === "all" ||
-        (riskLevelFilter === "high" && (normalizedRisk === "high" || normalizedRisk === "critical")) ||
-        normalizedRisk === riskLevelFilter
-      const matchesSearch =
-        !searchTerm ||
-        row.sku.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        row.store.toLowerCase().includes(searchTerm.toLowerCase())
-      return matchesCategory && matchesRisk && matchesSearch
-    })
-  }, [metadata, replenishmentBySeries, selectedCategory, riskLevelFilter, searchTerm, skuForecastTotals])
-
-  const skuDetailMap = useMemo(() => {
-    const detail: Record<string, SkuDetail> = {}
-    const forecastBySeries: Record<string, DailyForecast[]> = {}
-    for (const row of dailyForecasts) {
-      if (!row.sku) continue
-      const seriesKey = buildForecastSeriesKey(row.sku, row.store)
-      if (!forecastBySeries[seriesKey]) forecastBySeries[seriesKey] = []
-      forecastBySeries[seriesKey].push(row)
-    }
-
-    Object.entries(metadata).forEach(([seriesKey, meta]) => {
-      const series = (forecastBySeries[seriesKey] || [])
-        .sort((a, b) => a.date.localeCompare(b.date))
-        .map((item) => ({
-          date: item.date,
-          forecast: Number(item.forecast ?? 0),
-          upper80: Number(item.upper80 ?? 0),
-          lower80: Number(item.lower80 ?? 0),
-        }))
-
-      detail[seriesKey] = {
-        sku: getForecastMetadataDisplaySku(seriesKey, meta),
-        skuDesc: meta.skuDesc,
-        store: getForecastMetadataDisplayStore(seriesKey, meta),
-        forecastMethod: meta.forecastMethod,
-        abcClass: meta.ABCclass,
-        abcPercentage: meta.ABCpercentage,
-        forecastSeries: series,
-      }
-    })
-
-    return detail
-  }, [metadata, dailyForecasts])
-
-  const getSelectedSkuData = () => {
-    if (!selectedSeriesKey) return null
-    return skuDetailMap[selectedSeriesKey] ?? null
+  const getSelectedSkuData = (): SkuDetail | null => {
+    const row = view.rows.find(row => row.seriesKey === selectedSeriesKey)
+    return row ? {
+      sku: row.sku, skuDesc: row.metadata?.skuDesc, store: row.store, forecastMethod: row.forecastMethod,
+      abcClass: row.abcClass, abcPercentage: row.metadata?.ABCpercentage,
+      forecastSeries: view.bySeries.get(row.seriesKey) ?? [],
+    } : null
   }
 
   const metricsData = useMemo(() => {
-    const totalSkus = reportSummary?.totalSeries ?? reportSummary?.totalSkus ?? Object.keys(metadata).length
-    const wmape = resolveWmape(reportSummary?.validation?.selectedModel?.metrics?.wmape, forecastItems)
+    const totalSkus = view.rows.length
+    const storeCount = new Set(view.rows.map(row => row.store)).size
+    const scoped = selectedCategory !== "all" || riskLevelFilter !== "all"
+    const validation = reportSummary?.validation?.selectedModel
+    const wmape = dashboardWmape(view.keys, scoped, forecastItems, validation?.metrics?.wmape, validation?.perSeries)
     const hasWmape = typeof wmape === "number" && Number.isFinite(wmape)
     const wmapeLabel = hasWmape ? `${wmape.toFixed(1)}%` : "--"
-    const forecastingAccuracy = hasWmape ? Math.max(0, 100 - wmape) : null
-    const forecastingAccuracyLabel = forecastingAccuracy === null ? "--" : `${forecastingAccuracy.toFixed(1)}%`
-    const highRiskCount = replenishmentSignals.filter((item) => {
-      const risk = String(item.risk || "").toLowerCase()
-      return risk === "critical" || risk === "high"
-    }).length
-    const totalHorizonForecast = dailyForecasts.reduce((sum, row) => sum + Number(row.forecast ?? 0), 0)
-    const horizonDays = new Set(dailyForecasts.map((row) => row.date)).size
-    const soonestStockout = replenishmentSignals
-      .map((item) => item.predictedStockoutDate)
-      .filter((value): value is string => Boolean(value))
-      .sort()[0]
-    const assumptionsAffected = Number(reportSummary?.futureAssumptionsDiagnostics?.dailyForecastImpact?.affectedItemCount ?? 0)
+    const forecastingAccuracyLabel = hasWmape ? `${Math.max(0, 100 - wmape).toFixed(1)}%` : "--"
+    const highRiskRows = view.rows.filter(row => row.riskLevel === "Critical" || row.riskLevel === "High")
+    const highRiskCount = highRiskRows.length
+    const riskUnavailable = signalsFailed || (view.assessed === 0 && view.unassessed > 0)
+    const riskValue = riskUnavailable ? "--" : highRiskCount.toLocaleString()
+    const soonestStockout = highRiskRows.map(row => row.signal?.predictedStockoutDate)
+      .filter((date): date is string => Boolean(date && view.start && view.end && date >= view.start && date <= view.end)).sort()[0]
+    const totalHorizonForecast = view.chart.reduce((sum, row) => sum + row.forecast, 0)
+    const horizonDays = view.chart.length
+    const horizonValue = horizonDays ? totalHorizonForecast.toLocaleString() : "--"
 
     return [
       {
         title: "Total Series",
-        value: Number.isFinite(totalSkus) ? totalSkus.toLocaleString() : "--",
-        change: reportSummary && Number.isFinite(totalSkus) ? `${categories.length || 1} store views covered` : "",
+        value: totalSkus.toLocaleString(),
+        change: `${storeCount} ${storeCount === 1 ? "store" : "stores"} in view`,
         trend: "up" as const,
         icon: Package,
         insight: {
           title: "Total Series Coverage",
-          value: Number.isFinite(totalSkus) ? totalSkus.toLocaleString() : "--",
-          description: "Competitor dashboards typically surface coverage first so planners know whether they are looking at a complete item-location population.",
+          value: totalSkus.toLocaleString(),
+          description: "SKU and store combinations that match the current filters.",
           bullets: [
-            `${totalSkus} SKU-location series are represented in the current portfolio.`,
-            `${reportSummary?.dateStart || "--"} to ${reportSummary?.dateEnd || "--"} is the underlying history range.`,
+            `${totalSkus} SKU-location series match the selected store and risk level.`,
+            `${reportSummary?.dateStart || "--"} to ${reportSummary?.dateEnd || "--"} is the portfolio history range.`,
             "Each series uses its latest completed baseline run; local and global outputs can coexist.",
           ],
           links: [
@@ -348,17 +228,16 @@ export const DashboardBody = () => {
       {
         title: "Forecasting Accuracy",
         value: forecastingAccuracyLabel,
-        change: hasWmape ? "validation-backed quality signal · higher is better (100% − wMAPE)" : "",
+        change: hasWmape ? "historical accuracy · 100% − wMAPE" : "",
         trend: "up" as const,
         icon: TrendingUp,
         insight: {
           title: "Forecasting Accuracy",
           value: forecastingAccuracyLabel,
-          description: "Comparable demand-planning dashboards emphasize exception-based planning, so this tile is intended as a drilldown into forecast quality and where it breaks down.",
+          description: "Historical forecast accuracy for the selected stores and risk levels.",
           bullets: [
-            hasWmape ? `Portfolio forecasting accuracy is ${forecastingAccuracyLabel} (100% − ${wmapeLabel} wMAPE); higher is better.` : "Validation wMAPE is not available for this portfolio.",
-            `${assumptionsAffected > 0 ? `${assumptionsAffected} forecast points were materially adjusted by assumptions.` : "No material assumption overrides were applied in the latest run."}`,
-            `Use KPI pages to see which SKU-locations are driving error rather than treating this as a single pass/fail score.`,
+            hasWmape ? `Forecasting accuracy in this selection is ${forecastingAccuracyLabel} (100% − ${wmapeLabel} wMAPE); higher is better.` : "Historical error data is unavailable for this selection.",
+            "Accuracy uses historical validation or matched actuals and forecasts. The horizon selects the forward demand window.",
           ],
           links: [
             { href: "/kpis", label: "Open KPI Summary" },
@@ -368,17 +247,17 @@ export const DashboardBody = () => {
       },
       {
         title: "High-Risk Replenishment",
-        value: Number.isFinite(highRiskCount) ? highRiskCount.toLocaleString() : "--",
-        change: soonestStockout ? `earliest stockout ${soonestStockout}` : "no imminent stockout flagged",
+        value: riskValue,
+        change: view.unassessed ? `${view.assessed} series assessed` : soonestStockout ? `earliest stockout ${soonestStockout}` : "no dated stockout in this window",
         trend: highRiskCount > 0 ? ("down" as const) : ("up" as const),
         icon: AlertTriangle,
         insight: {
           title: "High-Risk Replenishment",
-          value: Number.isFinite(highRiskCount) ? highRiskCount.toLocaleString() : "--",
-          description: "Strong competitor dashboards connect forecast quality to inventory action. This tile focuses on immediate replenishment exposure rather than abstract demand error.",
+          value: riskValue,
+          description: "High and Critical risk among the selected SKU and store combinations.",
           bullets: [
-            `${highRiskCount} series are currently marked High or Critical risk.`,
-            `${soonestStockout ? `Earliest projected stockout is ${soonestStockout}.` : "No projected stockout date is currently within the horizon."}`,
+            riskUnavailable ? "Stock risk is unavailable for this selection." : `${highRiskCount} series are marked High or Critical risk.`,
+            ...(riskUnavailable ? [] : [soonestStockout ? `Earliest projected stockout is ${soonestStockout}.` : "No dated high-risk stockout in this forecast window."]),
             "Use replenishment view to prioritise reorder actions and days-of-cover exceptions.",
           ],
           links: [
@@ -388,18 +267,18 @@ export const DashboardBody = () => {
         },
       },
       {
-        title: "30-Day Forecast",
-        value: Number.isFinite(totalHorizonForecast) ? totalHorizonForecast.toLocaleString() : "--",
+        title: `${days}-Day Forecast`,
+        value: horizonValue,
         change: horizonDays ? `${horizonDays} forecast days in view` : "",
         trend: "up" as const,
         icon: Calendar,
         insight: {
-          title: "30-Day Forecast Outlook",
-          value: Number.isFinite(totalHorizonForecast) ? totalHorizonForecast.toLocaleString() : "--",
-          description: "This is the aggregated forecast demand across the generated horizon. Competitor dashboards usually put this at the center so planners immediately see the scale of what is coming.",
+          title: `${days}-Day Forecast Outlook`,
+          value: horizonValue,
+          description: "Forecast units for the selected stores and risk levels in this window.",
           bullets: [
-            `${totalHorizonForecast.toLocaleString()} forecast units are planned across the next ${horizonDays} days.`,
-            "The main chart now shows daily forecast, lower 80%, and upper 80% bands instead of collapsing the horizon into monthly points.",
+            horizonDays ? `${horizonValue} forecast units across ${horizonDays} days with data.` : "No forecast points match this selection.",
+            `Forecast window: ${view.start ?? "--"} to ${view.end ?? "--"}.`,
             "Use the table or SKU modal to see which item-locations contribute most to the horizon total.",
           ],
           links: [
@@ -409,15 +288,12 @@ export const DashboardBody = () => {
         },
       },
     ]
-  }, [reportSummary, metadata, replenishmentSignals, dailyForecasts, categories.length, forecastItems])
+  }, [view, reportSummary, selectedCategory, riskLevelFilter, forecastItems, days, signalsFailed])
 
   const dashboardInsights = useMemo(() => {
-    const peakDay = chartData.reduce((best, item) => (item.forecast > (best?.forecast ?? -1) ? item : best), chartData[0])
-    const zeroDays = chartData.filter((item) => item.forecast === 0).length
-    const topStore = tableData.reduce<{ store: string; forecast: number } | null>((best, row) => {
-      const next = { store: row.store, forecast: row.forecastDemand }
-      return !best || next.forecast > best.forecast ? next : best
-    }, null)
+    const peakDay = view.chart.reduce((best, item) => item.forecast > best.forecast ? item : best, view.chart[0])
+    const zeroDays = view.chart.filter(item => item.forecast === 0).length
+    const topStore = view.topStore
     return [
       {
         title: "Peak Forecast Day",
@@ -426,16 +302,16 @@ export const DashboardBody = () => {
       },
       {
         title: "Zero-Forecast Days",
-        value: zeroDays.toString(),
-        detail: zeroDays > 0 ? "Often reflects closures or hard overrides" : "No zeroed days in the current horizon",
+        value: view.chart.length ? zeroDays.toString() : "--",
+        detail: !view.chart.length ? "No forecast days in this selection" : zeroDays > 0 ? "Often reflects closures or hard overrides" : "No zeroed days in the current horizon",
       },
       {
         title: "Top Store Exposure",
-        value: topStore?.store ?? "--",
-        detail: topStore ? `${topStore.forecast.toLocaleString()} units in current table filter` : "No store exposure available",
+        value: topStore?.[0] ?? "--",
+        detail: topStore ? `${topStore[1].toLocaleString()} forecast units across matching series` : "No store exposure available",
       },
     ]
-  }, [chartData, tableData])
+  }, [view])
 
   const openMetricInsight = (metric: { insight?: DashboardMetricInsight }) => {
     if (!metric.insight) return
@@ -454,7 +330,7 @@ export const DashboardBody = () => {
       row.store,
       row.abcClass,
       row.forecastMethod,
-      String(row.forecastDemand),
+      row.forecastDemand?.toString() ?? "",
       row.riskLevel,
     ])
 
@@ -485,12 +361,6 @@ export const DashboardBody = () => {
     router.push('/data-input')
   }
 
-  const filteredChartData = useMemo(() => {
-    const points = timeRange === "7days" ? 7 : timeRange === "14days" ? 14 : timeRange === "21days" ? 21 : 30
-    if (points <= 0) return chartData
-    return chartData.slice(-points)
-  }, [chartData, timeRange])
-
   const alerts = useMemo<DashboardAlert[]>(() => {
     return notifications
       .slice(0, 5)
@@ -513,7 +383,7 @@ export const DashboardBody = () => {
   const exceptions = useMemo<ReplenishmentException[]>(() => {
     const items: ReplenishmentException[] = []
 
-    const prioritizedReplenishment = replenishmentSignals
+    const prioritizedReplenishment = view.rows.flatMap(row => row.signal ? [row.signal] : [])
       .filter((item) => {
         const risk = String(item.risk || "").toLowerCase()
         return risk === "critical" || risk === "high"
@@ -526,10 +396,10 @@ export const DashboardBody = () => {
       .slice(0, 3)
 
     prioritizedReplenishment.forEach((item) => {
-      const seriesKey = buildForecastSeriesKey(item.sku, item.store)
-      const meta = metadata[seriesKey]
-      const skuLabel = getForecastMetadataDisplaySku(seriesKey, meta || {})
-      const storeLabel = getForecastMetadataDisplayStore(seriesKey, meta || {})
+      const skuLabel = item.sku ?? ""
+      const storeLabel = item.store?.trim() || "Unknown"
+      const seriesKey = buildForecastSeriesKey(skuLabel, storeLabel)
+      const meta = getForecastMetadata(metadata, skuLabel, storeLabel)
       const risk = item.risk || "High"
       const row: ReplenishmentRow = {
         seriesKey,
@@ -544,7 +414,7 @@ export const DashboardBody = () => {
         daysOfCover: typeof item.daysOfCover === "number" && Number.isFinite(item.daysOfCover) ? item.daysOfCover : null,
         predictedStockoutDate: item.predictedStockoutDate ?? null,
         reorderByDate: item.reorderByDate ?? null,
-        recommendedReorderQty: Number(item.recommendedReorderQty ?? 0),
+        recommendedReorderQty: item.recommendedReorderQty ?? null,
         leadTimeDays: 0,
         safetyStockDays: 0,
         risk,
@@ -553,7 +423,7 @@ export const DashboardBody = () => {
       items.push(buildReplenishmentException(row))
     })
 
-    const topRiskRows = tableData
+    const topRiskRows = view.rows
       .filter((row) => row.riskLevel.toLowerCase() === "high" || row.riskLevel.toLowerCase() === "critical")
       .slice(0, 2)
 
@@ -561,7 +431,7 @@ export const DashboardBody = () => {
       items.push({
         severity: "medium",
         title: `${row.sku} · ${row.store}`,
-        detail: `${row.forecastDemand.toLocaleString()} forecast units over 30 days with ${row.riskLevel.toLowerCase()} risk exposure.`,
+        detail: `${row.forecastDemand?.toLocaleString() ?? "Unavailable"} forecast units over ${days} days with ${row.riskLevel.toLowerCase()} risk exposure.`,
         actionHref: `/forecasts/forecast-editor?sku=${encodeURIComponent(row.sku)}&store=${encodeURIComponent(row.store)}`,
         actionLabel: "Open Forecast Editor",
       })
@@ -592,7 +462,7 @@ export const DashboardBody = () => {
     }
 
     return items.slice(0, 6)
-  }, [metadata, notifications, replenishmentSignals, reportSummary, tableData])
+  }, [metadata, notifications, view, reportSummary, days])
 
   const projectionGeneratedAtLabel = useMemo(() => {
     const raw = projectionDiagnostics?.projection?.generatedAt
@@ -607,6 +477,11 @@ export const DashboardBody = () => {
       minute: "2-digit",
     })
   }, [projectionDiagnostics?.projection?.generatedAt])
+
+  const loading = portfolioLoading || signalResult?.days !== days
+
+  const riskNotice = signalsFailed ? "Replenishment signals could not be loaded."
+    : view.unassessed ? `Stock risk is unavailable for ${view.unassessed} of ${view.assessed + view.unassessed} SKU/store pairs in this selection.` : null
 
   return (
     <div className="min-h-screen bg-background">
@@ -625,7 +500,7 @@ export const DashboardBody = () => {
             )}
           </div>
           <div className="flex items-center gap-4">
-            <Button variant="outline" size="sm" onClick={handleExportReport} disabled={tableData.length === 0}>
+            <Button variant="outline" size="sm" onClick={handleExportReport} disabled={loading || portfolioError || tableData.length === 0}>
               <Download className="w-4 h-4 mr-2" />
               Export Report
             </Button>
@@ -636,46 +511,59 @@ export const DashboardBody = () => {
           </div>
         </div>
         <div className="flex flex-col min-[1300px]:flex-row overflow-x-auto">
-          <div className="flex-1 p-6">
-            <div className="grid grid-cols-1 gap-4 md:grid-cols-3 mb-8">
-              {dashboardInsights.map((insight) => (
-                <Card key={insight.title} className="gap-2 py-2">
-                  <CardHeader>
-                    <CardTitle className="text-sm font-medium text-gray-600">{insight.title}</CardTitle>
-                  </CardHeader>
-                  <CardContent>
-                    <div className="text-xl font-bold">{insight.value}</div>
-                    <p className="text-xs text-muted-foreground mt-1">{insight.detail}</p>
-                  </CardContent>
-                </Card>
-              ))}
-            </div>
-            <DashboardMetricsTiles metrics={metricsData} onMetricClick={openMetricInsight} />
-            <DashboardChartAndTable
-              viewMode={viewMode}
-              setViewMode={setViewMode}
-              searchTerm={searchTerm}
-              setSearchTerm={setSearchTerm}
-              selectedCategory={selectedCategory}
-              setSelectedCategory={setSelectedCategory}
-              openSkuModal={openSkuModal}
-              getRiskBadgeColor={getRiskBadgeColor}
-              chartData={filteredChartData}
-              tableData={tableData}
-              categories={categories}
-            />
+          <div className="min-w-0 flex-1 p-6" aria-busy={loading}>
+            {loading ? <p className="text-sm text-muted-foreground" role="status">Loading dashboard data…</p>
+              : portfolioError ? <p role="alert">Dashboard data could not be loaded.</p> : <>
+                {riskNotice && <div role="status" className="mb-4 flex flex-wrap items-center gap-3 rounded-md border p-3 text-sm">
+                  {riskNotice}
+                  {signalsFailed && <Button variant="outline" size="sm" onClick={() => { setSignalResult(null); setSignalRetry(n => n + 1) }}>Retry stock risk</Button>}
+                  {riskLevelFilter !== "all" && <Button variant="link" size="sm" onClick={() => setRiskLevelFilter("all")}>Show all risk levels</Button>}
+                </div>}
+                {(!signalsFailed || riskLevelFilter === "all") && <>
+                <div className="grid grid-cols-1 gap-4 md:grid-cols-3 mb-8">
+                  {dashboardInsights.map((insight) => (
+                    <Card key={insight.title} className="gap-2 py-2">
+                      <CardHeader>
+                        <CardTitle className="text-sm font-medium text-gray-600">{insight.title}</CardTitle>
+                      </CardHeader>
+                      <CardContent>
+                        <div className="text-xl font-bold">{insight.value}</div>
+                        <p className="text-xs text-muted-foreground mt-1">{insight.detail}</p>
+                      </CardContent>
+                    </Card>
+                  ))}
+                </div>
+                <DashboardMetricsTiles metrics={metricsData} onMetricClick={openMetricInsight} />
+                <DashboardChartAndTable
+                  viewMode={viewMode}
+                  setViewMode={setViewMode}
+                  searchTerm={searchTerm}
+                  setSearchTerm={setSearchTerm}
+                  selectedCategory={selectedCategory}
+                  setSelectedCategory={setSelectedCategory}
+                  openSkuModal={openSkuModal}
+                  getRiskBadgeColor={getRiskBadgeColor}
+                  chartData={view.chart}
+                  horizonDays={days}
+                  tableData={tableData}
+                  categories={view.stores}
+                />
+                </>}
+            </>}
           </div>
           <DashboardRightPanel
             getAlertIcon={getAlertIcon}
             alerts={alerts}
             exceptions={exceptions}
-            categories={categories}
+            riskNotice={loading ? "Loading stock risk…" : riskNotice}
+            categories={view.stores}
             timeRange={timeRange}
             setTimeRange={setTimeRange}
             selectedCategory={selectedCategory}
             setSelectedCategory={setSelectedCategory}
             riskLevelFilter={riskLevelFilter}
             setRiskLevelFilter={setRiskLevelFilter}
+            onResetSearch={() => setSearchTerm("")}
           />
         </div>
         <DashboardDetailModal
@@ -683,6 +571,7 @@ export const DashboardBody = () => {
           setIsModalOpen={setIsModalOpen}
           selectedSeriesKey={selectedSeriesKey}
           getSelectedSkuData={getSelectedSkuData}
+          horizonDays={days}
         />
         <DashboardMetricModal
           insight={selectedMetricInsight}
