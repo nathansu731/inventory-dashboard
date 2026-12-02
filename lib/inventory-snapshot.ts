@@ -101,6 +101,7 @@ export const loadInventorySnapshot = async (tenantId: string, strict = false): P
   const tableName = getTenantsTableName()
   const bucket = rawBucket()
   if (!tenantId || !tableName || !bucket) {
+    if (strict) throw new Error("inventory_snapshot_storage_not_configured")
     return { metadata: null, rows: [] }
   }
 

@@ -85,7 +85,9 @@ export const DashboardBody = () => {
   const [reportSummary, setReportSummary] = useState<ReportSummary | null>(null)
   const [forecastItems, setForecastItems] = useState<ForecastMetricItem[]>([])
   const days = Number.parseInt(timeRange, 10)
-  const [signalResult, setSignalResult] = useState<{ days: number; items: DashboardSignal[] } | null>(null)
+  const [signalResult, setSignalResult] = useState<{ days: number; items: DashboardSignal[] | null } | null>(null)
+  const [signalRetry, setSignalRetry] = useState(0)
+  const signalsFailed = signalResult?.days === days && signalResult.items === null
   const [portfolioLoading, setPortfolioLoading] = useState(true)
   const [portfolioError, setPortfolioError] = useState(false)
   const [notifications, setNotifications] = useState<ApiNotification[]>([])
@@ -124,11 +126,11 @@ export const DashboardBody = () => {
       const result = await fetchForecastResult<{ items?: DashboardSignal[] }>(
         `/api/get-replenishment-signals?horizon=${days}`, controller.signal
       ).catch(() => null)
-      if (!controller.signal.aborted) setSignalResult({ days, items: Array.isArray(result?.items) ? result.items : [] })
+      if (!controller.signal.aborted) setSignalResult({ days, items: Array.isArray(result?.items) ? result.items : null })
     }
     void load()
     return () => controller.abort()
-  }, [days])
+  }, [days, signalRetry])
 
   const getRiskBadgeColor = (risk: string) => {
     switch (risk.toLowerCase()) {
@@ -164,7 +166,7 @@ export const DashboardBody = () => {
   }
 
   const view = useMemo(() => buildDashboardView(metadata, dailyForecasts,
-    signalResult?.days === days ? signalResult.items : [], forecastItems,
+    signalResult?.days === days ? signalResult.items ?? [] : [], forecastItems,
     { store: selectedCategory, risk: riskLevelFilter, days }),
   [metadata, dailyForecasts, signalResult, forecastItems, selectedCategory, riskLevelFilter, days])
 
@@ -193,6 +195,8 @@ export const DashboardBody = () => {
     const forecastingAccuracyLabel = hasWmape ? `${Math.max(0, 100 - wmape).toFixed(1)}%` : "--"
     const highRiskRows = view.rows.filter(row => row.riskLevel === "Critical" || row.riskLevel === "High")
     const highRiskCount = highRiskRows.length
+    const riskUnavailable = signalsFailed || (view.assessed === 0 && view.unassessed > 0)
+    const riskValue = riskUnavailable ? "--" : highRiskCount.toLocaleString()
     const soonestStockout = highRiskRows.map(row => row.signal?.predictedStockoutDate)
       .filter((date): date is string => Boolean(date && view.start && view.end && date >= view.start && date <= view.end)).sort()[0]
     const totalHorizonForecast = view.chart.reduce((sum, row) => sum + row.forecast, 0)
@@ -243,17 +247,17 @@ export const DashboardBody = () => {
       },
       {
         title: "High-Risk Replenishment",
-        value: highRiskCount.toLocaleString(),
-        change: soonestStockout ? `earliest stockout ${soonestStockout}` : "no dated stockout in this window",
+        value: riskValue,
+        change: view.unassessed ? `${view.assessed} series assessed` : soonestStockout ? `earliest stockout ${soonestStockout}` : "no dated stockout in this window",
         trend: highRiskCount > 0 ? ("down" as const) : ("up" as const),
         icon: AlertTriangle,
         insight: {
           title: "High-Risk Replenishment",
-          value: highRiskCount.toLocaleString(),
+          value: riskValue,
           description: "High and Critical risk among the selected SKU and store combinations.",
           bullets: [
-            `${highRiskCount} series are currently marked High or Critical risk.`,
-            `${soonestStockout ? `Earliest projected stockout is ${soonestStockout}.` : "No dated high-risk stockout in this forecast window."}`,
+            riskUnavailable ? "Stock risk is unavailable for this selection." : `${highRiskCount} series are marked High or Critical risk.`,
+            ...(riskUnavailable ? [] : [soonestStockout ? `Earliest projected stockout is ${soonestStockout}.` : "No dated high-risk stockout in this forecast window."]),
             "Use replenishment view to prioritise reorder actions and days-of-cover exceptions.",
           ],
           links: [
@@ -284,7 +288,7 @@ export const DashboardBody = () => {
         },
       },
     ]
-  }, [view, reportSummary, selectedCategory, riskLevelFilter, forecastItems, days])
+  }, [view, reportSummary, selectedCategory, riskLevelFilter, forecastItems, days, signalsFailed])
 
   const dashboardInsights = useMemo(() => {
     const peakDay = view.chart.reduce((best, item) => item.forecast > best.forecast ? item : best, view.chart[0])
@@ -476,6 +480,9 @@ export const DashboardBody = () => {
 
   const loading = portfolioLoading || signalResult?.days !== days
 
+  const riskNotice = signalsFailed ? "Replenishment signals could not be loaded."
+    : view.unassessed ? `Stock risk is unavailable for ${view.unassessed} of ${view.assessed + view.unassessed} SKU/store pairs in this selection.` : null
+
   return (
     <div className="min-h-screen bg-background">
       <div className="container max-w-[2000px] mx-auto p-5 min-w-0 space-y-5">
@@ -507,6 +514,12 @@ export const DashboardBody = () => {
           <div className="min-w-0 flex-1 p-6" aria-busy={loading}>
             {loading ? <p className="text-sm text-muted-foreground" role="status">Loading dashboard data…</p>
               : portfolioError ? <p role="alert">Dashboard data could not be loaded.</p> : <>
+                {riskNotice && <div role="status" className="mb-4 flex flex-wrap items-center gap-3 rounded-md border p-3 text-sm">
+                  {riskNotice}
+                  {signalsFailed && <Button variant="outline" size="sm" onClick={() => { setSignalResult(null); setSignalRetry(n => n + 1) }}>Retry stock risk</Button>}
+                  {riskLevelFilter !== "all" && <Button variant="link" size="sm" onClick={() => setRiskLevelFilter("all")}>Show all risk levels</Button>}
+                </div>}
+                {(!signalsFailed || riskLevelFilter === "all") && <>
                 <div className="grid grid-cols-1 gap-4 md:grid-cols-3 mb-8">
                   {dashboardInsights.map((insight) => (
                     <Card key={insight.title} className="gap-2 py-2">
@@ -535,12 +548,14 @@ export const DashboardBody = () => {
                   tableData={tableData}
                   categories={view.stores}
                 />
+                </>}
             </>}
           </div>
           <DashboardRightPanel
             getAlertIcon={getAlertIcon}
             alerts={alerts}
             exceptions={exceptions}
+            riskNotice={loading ? "Loading stock risk…" : riskNotice}
             categories={view.stores}
             timeRange={timeRange}
             setTimeRange={setTimeRange}

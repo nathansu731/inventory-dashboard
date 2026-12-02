@@ -12,7 +12,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table"
-import { buildReplenishmentRows, type ReplenishmentRiskTier, type ReplenishmentRow } from "@/lib/replenishments"
+import { hasReplenishmentRisk, isAtRisk, type ReplenishmentRiskTier, type ReplenishmentRow } from "@/lib/replenishments"
 import { OverviewInsightDetails, type OverviewInsightDetail } from "./overview-insight-details"
 import { buildForecastSeriesKey, getForecastMetadata } from "@/lib/forecast-metadata"
 
@@ -35,13 +35,6 @@ type ForecastItem = {
 
 type ForecastValuesPayload = {
   items?: ForecastItem[]
-}
-
-type DailyForecast = {
-  sku: string
-  store?: string
-  date: string
-  forecast: number
 }
 
 type ReplenishmentSignalItem = {
@@ -88,7 +81,7 @@ type StockRiskRow = {
   onHand: number
   daysOfCover: number | null
   stockoutDate: string
-  risk: "High" | "Medium" | "Low"
+  risk: "High" | "Medium" | "Low" | "Unavailable"
 }
 
 type ForecastQualityRow = {
@@ -167,6 +160,7 @@ const severityBadgeVariant = (severity: PriorityActionRow["severity"]) => {
 }
 
 const normalizeRisk = (risk: ReplenishmentRiskTier): StockRiskRow["risk"] => {
+  if (risk === "Unavailable") return risk
   if (risk === "Critical" || risk === "High") return "High"
   if (risk === "Medium") return "Medium"
   return "Low"
@@ -230,7 +224,7 @@ const computeSkuMetrics = (items: ForecastItem[]): SkuMetric[] => {
 }
 
 const mapSignalRows = (signalItems: ReplenishmentSignalItem[]): ReplenishmentRow[] => {
-  return signalItems.map((item) => ({
+  return signalItems.filter(hasReplenishmentRisk).map((item) => ({
     seriesKey: item.seriesKey || `${item.sku}::${item.store || "Unknown"}`,
     sku: item.sku,
     skuDesc: item.skuDesc || "N/A",
@@ -247,7 +241,7 @@ const mapSignalRows = (signalItems: ReplenishmentSignalItem[]): ReplenishmentRow
     recommendedReorderQty: item.recommendedReorderQty ?? null,
     leadTimeDays: Number(item.leadTimeDays ?? 0),
     safetyStockDays: Number(item.safetyStockDays ?? 0),
-    risk: item.risk || "Healthy",
+    risk: item.risk,
     reason: item.reason || "No risk explanation available.",
   }))
 }
@@ -257,6 +251,7 @@ export function OverviewInsights() {
   const [error, setError] = useState<string | null>(null)
   const [forecastItems, setForecastItems] = useState<ForecastItem[]>([])
   const [replenishmentRows, setReplenishmentRows] = useState<StockSignal[]>([])
+  const [stockUnavailable, setStockUnavailable] = useState(false)
   const [generatedAt, setGeneratedAt] = useState<string | null>(null)
   const [reportSummary, setReportSummary] = useState<ReportSummary | null>(null)
 
@@ -266,11 +261,10 @@ export function OverviewInsights() {
       setError(null)
 
       try {
-        const [forecastPayload, signals, metadata, dailyForecasts, summary] = await Promise.all([
+        const [forecastPayload, signals, metadata, summary] = await Promise.all([
           fetchResult<ForecastValuesPayload>("/api/get-merged-sku-forecast-values"),
-          fetchResult<ReplenishmentSignalResult>("/api/get-replenishment-signals"),
+          fetchResult<ReplenishmentSignalResult>("/api/get-replenishment-signals").catch(() => null),
           fetchResult<Record<string, SkuMetadata>>("/api/get-skus-metadata"),
-          fetchResult<DailyForecast[]>("/api/get-daily-forecasts"),
           fetchResult<ReportSummary>("/api/get-report-summary"),
         ])
 
@@ -283,8 +277,8 @@ export function OverviewInsights() {
         setReportSummary(summary)
 
         const signalItems = Array.isArray(signals?.items) ? signals.items : []
-        const stockRows = signalItems.length ? mapSignalRows(signalItems)
-          : metadata && dailyForecasts ? buildReplenishmentRows(metadata, dailyForecasts, 30) : []
+        const stockRows = mapSignalRows(signalItems)
+        setStockUnavailable(!Array.isArray(signals?.items) || stockRows.length < signalItems.length)
         const runBySeries = new Map(items.map(item => [buildForecastSeriesKey(item.sku, item.store || "Unknown"), item.sourceRunId]))
         setReplenishmentRows(stockRows.map(row => ({
           ...row,
@@ -349,7 +343,7 @@ export function OverviewInsights() {
   const priorityActionData = useMemo<PriorityActionRow[]>(() => {
     const metricsBySeriesKey = new Map<string, SkuMetric>(skuMetrics.map((m) => [m.seriesKey, m]))
     const fromRisk = replenishmentRows
-      .filter((row) => row.risk !== "Healthy")
+      .filter((row) => isAtRisk(row.risk))
       .slice(0, 6)
       .map((row) => {
         const seriesKey = buildForecastSeriesKey(row.sku, row.store || "Unknown")
@@ -412,7 +406,7 @@ export function OverviewInsights() {
     )
   }
 
-  if (!hasAnyData) {
+  if (!hasAnyData && !stockUnavailable) {
     return (
       <div className="px-4 lg:px-6">
         <div className="rounded-md border bg-muted/30 p-8 text-center">
@@ -498,7 +492,7 @@ export function OverviewInsights() {
               </TableBody>
             </Table>
           ) : (
-            <div className="p-8 text-center text-sm text-muted-foreground">No stock risk data available.</div>
+            <div className="p-8 text-center text-sm text-muted-foreground">{stockUnavailable ? "Replenishment signals could not be loaded." : "No stock risk data available."}</div>
           )}
         </div>
       </TabsContent>
@@ -535,6 +529,7 @@ export function OverviewInsights() {
       </TabsContent>
 
       <TabsContent value="priority-actions" className="mt-0">
+        {stockUnavailable && <p role="status" className="p-3 text-sm text-muted-foreground">Stock risk could not be assessed for all items. Forecast quality actions are shown when available.</p>}
         <div className="overflow-hidden rounded-lg border">
           {priorityActionData.length > 0 ? (
             <Table>

@@ -7,8 +7,7 @@
 * */
 export async function GET(request: Request) {
   const { appsyncRequest } = await import("@/lib/appsync")
-  const { buildInventorySeriesKey, loadInventorySnapshot } = await import("@/lib/inventory-snapshot")
-  const { buildReplenishmentRows } = await import("@/lib/replenishments")
+  const { loadLiveReplenishments } = await import("@/lib/live-replenishments")
   const { getAuthenticatedApiContext } = await import("@/lib/server-auth")
   const { NextResponse } = await import("next/server")
 
@@ -35,44 +34,25 @@ export async function GET(request: Request) {
 
   const json = await appsyncRequest(idToken, query, { runId })
   const monthlyPayload = json.data.getMonthlyTotals
-  const mergedPayload = json.data.getMergedSkuForecastValues
-  const metadataPayload = json.data.getSKUsMetadata
-  const dailyPayload = json.data.getDailyForecasts
   const monthlyResult = typeof monthlyPayload?.result === "string"
     ? JSON.parse(monthlyPayload.result)
     : monthlyPayload?.result
-  const mergedResult = typeof mergedPayload?.result === "string"
-    ? JSON.parse(mergedPayload.result)
-    : mergedPayload?.result
-
-  const mergedItems = Array.isArray(mergedResult?.items) ? mergedResult.items : []
-  const metadataResult = typeof metadataPayload?.result === "string" ? JSON.parse(metadataPayload.result) : metadataPayload?.result
-  const dailyResult = typeof dailyPayload?.result === "string" ? JSON.parse(dailyPayload.result) : dailyPayload?.result
-  const inventorySnapshot = await loadInventorySnapshot(tokenCtx.tenantId)
-  const inventoryBySeries = inventorySnapshot.rows.reduce<Record<string, { onHand: number; asOfDate?: string | null }>>((acc, row) => {
-    acc[buildInventorySeriesKey(row.sku, row.store)] = { onHand: row.onHand, asOfDate: row.asOfDate }
-    return acc
-  }, {})
-  const replenishmentRows = buildReplenishmentRows(
-    (metadataResult ?? {}) as Record<string, { store?: string; skuDesc?: string; ABCclass?: string; ABCpercentage?: number }>,
-    Array.isArray(dailyResult) ? dailyResult : [],
-    30,
-    inventoryBySeries
-  )
-  const atRiskCount = replenishmentRows.filter((row) => row.risk === "Critical" || row.risk === "High").length
-  const atRiskVariance = replenishmentRows.length > 0 ? -(atRiskCount / replenishmentRows.length) : 0
-  const result = monthlyResult && typeof monthlyResult === "object"
-    ? {
-        ...monthlyResult,
-        ...(mergedItems.length > 0 ? {
-          stockoutRiskSkus: {
-            value: atRiskCount,
-            variance: Number(atRiskVariance.toFixed(3)),
-            status: atRiskVariance < -0.001 ? "negative" : "stable",
-          },
-        } : {}),
-      }
-    : monthlyResult
+  let result = monthlyResult
+  if (monthlyPayload?.status === "success" && monthlyResult && typeof monthlyResult === "object") {
+    const live = await loadLiveReplenishments(json.data, tokenCtx.tenantId, 30).catch(() => null)
+    const assessed = live?.replenishmentRows.filter(row => row.windowStart)
+    const count = assessed?.filter(row => row.risk === "Critical" || row.risk === "High").length
+    const fraction = assessed?.length ? (count ?? 0) / assessed.length : null
+    result = {
+      ...monthlyResult,
+      stockoutRiskSkus: {
+        value: fraction === null ? null : count,
+        variance: fraction === null ? null : -Number(fraction.toFixed(3)),
+        status: fraction ? "negative" : "stable",
+        assessedCount: assessed?.length ?? 0,
+      },
+    }
+  }
   const response = NextResponse.json({
     ...monthlyPayload,
     result: typeof monthlyPayload?.result === "string" ? JSON.stringify(result) : result,

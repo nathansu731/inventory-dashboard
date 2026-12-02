@@ -1,7 +1,7 @@
 "use client"
 
 import Link from "next/link"
-import { useCallback, useEffect, useMemo, useState } from "react"
+import { useEffect, useMemo, useState } from "react"
 import { usePathname, useRouter, useSearchParams } from "next/navigation"
 import { format } from "date-fns"
 import {
@@ -31,29 +31,9 @@ import {
     type SavedReportSnapshot,
 } from "@/lib/saved-reports"
 import { ReportDownloadDialog } from "@/components/reports/report-download-dialog"
+import { fetchReportHistory, type ForecastRunItem as RunItem } from "@/lib/forecast-runs"
 import type { ReportRow } from "@/lib/report-downloads"
 import { useForecastCopilot } from "@/components/copilot/forecast-copilot-provider"
-
-type RunItem = {
-    runId: string
-    tenantId: string
-    snapshotId?: string | null
-    parentRunId?: string | null
-    isScenario?: boolean
-    scenarioLabel?: string | null
-    editedAt?: string | null
-    editedCellCount?: number | null
-    model?: string | null
-    mode?: string | null
-    frequency?: string | null
-    executionMode?: string | null
-    status: string
-    createdAt?: string
-    updatedAt?: string
-    s3OutputPrefix?: string
-    summary?: string | Record<string, unknown>
-}
-
 
 const parseJsonObject = (value: unknown): Record<string, unknown> | null => {
     let current = value
@@ -227,7 +207,9 @@ export const ReportsPage = () => {
     const { setCopilotContext } = useForecastCopilot()
 
     const [rows, setRows] = useState<ReportRow[]>([])
-    const [isLoading, setIsLoading] = useState(false)
+    const [isLoading, setIsLoading] = useState(true)
+    const [refresh, setRefresh] = useState(0)
+    const [visibleLimit, setVisibleLimit] = useState(100)
     const [error, setError] = useState<string | null>(null)
     const [historyDays, setHistoryDays] = useState<number | null | undefined>(undefined)
     const [isSaving, setIsSaving] = useState(false)
@@ -239,52 +221,44 @@ export const ReportsPage = () => {
     const [loadedReportName, setLoadedReportName] = useState("")
     const [saveMessage, setSaveMessage] = useState<string | null>(null)
 
-    const fetchRuns = useCallback(async () => {
-        setIsLoading(true)
-        setError(null)
-        try {
-            const res = await fetch("/api/list-forecast-runs?limit=100", { cache: "no-store" })
-            if (!res.ok) throw new Error(`API error (${res.status})`)
-            const payload = await res.json()
-            setHistoryDays(typeof payload?.historyDays === "number" ? payload.historyDays : null)
-            const items = (payload?.items ?? []) as RunItem[]
-            // DynamoDB can contain an interim dispatch summary, and AWSJSON
-            // responses wrap the immutable report artifact in { status, result }.
-            // Always hydrate completed runs so report metrics come from the
-            // final run-scoped S3 artifact rather than stale lifecycle data.
-            const runIdsToHydrate = new Set(items.filter((item) => item.status === "DONE").map((item) => item.runId))
-            const hydratedItems = [...items]
-            let nextItemIndex = 0
-            const hydrateWorker = async () => {
-                while (nextItemIndex < items.length) {
-                    const itemIndex = nextItemIndex
-                    nextItemIndex += 1
-                    const item = items[itemIndex]
-                    if (!runIdsToHydrate.has(item.runId)) continue
+    useEffect(() => {
+        const controller = new AbortController()
+        const { signal } = controller
+        const load = async () => {
+            const { items, historyDays } = await fetchReportHistory(signal)
+            let nextIndex = 0
+            // Completed runs can retain an interim dispatch summary. Prefer their final report artifact.
+            const hydrate = async () => {
+                while (!signal.aborted && nextIndex < items.length) {
+                    const index = nextIndex++
+                    const item = items[index]
+                    if (item.status !== "DONE") continue
                     try {
-                        const summaryRes = await fetch(`/api/get-report-summary?runId=${encodeURIComponent(item.runId)}`, { cache: "no-store" })
-                        if (!summaryRes.ok) continue
-                        const summaryPayload = await summaryRes.json()
-                        const summary = parseReportSummaryResponse(summaryPayload)
-                        if (summary) hydratedItems[itemIndex] = { ...item, summary }
+                        const res = await fetch(`/api/get-report-summary?runId=${encodeURIComponent(item.runId)}`, { cache: "no-store", signal })
+                        if (!res.ok) continue
+                        const summary = parseReportSummaryResponse(await res.json())
+                        if (summary) items[index] = { ...item, summary }
                     } catch {
-                        // Retain the run-list summary when a legacy artifact is unavailable.
+                        // Legacy runs may only have the summary supplied by the run list.
                     }
                 }
             }
-            await Promise.all(Array.from({ length: Math.min(6, Math.max(1, items.length)) }, () => hydrateWorker()))
-            setRows(hydratedItems.map(getRunRow))
-        } catch (e) {
-            setRows([])
-            setError(e instanceof Error ? e.message : "Failed to load reports")
-        } finally {
-            setIsLoading(false)
+            await Promise.all(Array.from({ length: Math.min(6, items.length) }, hydrate))
+            if (!signal.aborted) {
+                setRows(items.map(getRunRow))
+                setHistoryDays(historyDays)
+            }
         }
-    }, [])
-
-    useEffect(() => {
-        fetchRuns()
-    }, [fetchRuns])
+        setIsLoading(true)
+        setError(null)
+        void load().catch(e => {
+            if (signal.aborted) return
+            setRows([])
+            setHistoryDays(undefined)
+            setError(e instanceof Error ? e.message : "Failed to load run history")
+        }).finally(() => { if (!signal.aborted) setIsLoading(false) })
+        return () => controller.abort()
+    }, [refresh])
 
     useEffect(() => {
         const reportId = searchParams.get("reportId")
@@ -425,7 +399,7 @@ export const ReportsPage = () => {
         const trimmedName = saveAsNew && activeReportId && enteredName === loadedReportName.trim()
             ? `${enteredName} (copy)`
             : enteredName
-        if (!trimmedName) return
+        if (!trimmedName || isLoading || error) return
 
         setIsSaving(true)
         try {
@@ -497,7 +471,7 @@ export const ReportsPage = () => {
                     </Button>
                 </div>
 
-                {historyDays !== undefined && (
+                {!isLoading && !error && historyDays !== undefined && (
                     <div className="rounded-lg border bg-muted/30 px-4 py-3 text-sm text-muted-foreground">
                         {historyDays === 0
                             ? "Your Free plan includes the latest forecast run in reports. Upgrade to unlock run history."
@@ -507,13 +481,13 @@ export const ReportsPage = () => {
                     </div>
                 )}
 
-                <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-6">
+                {!isLoading && !error && <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-6">
                     <Card className="gap-2 py-2"><CardHeader><CardDescription>Runs</CardDescription><CardTitle>{stats.runCount}</CardTitle></CardHeader><CardContent className="text-xs text-muted-foreground">{formatPercent(stats.successRate)} success rate</CardContent></Card>
                     <Card className="gap-2 py-2"><CardHeader><CardDescription>Average wMAPE</CardDescription><CardTitle>{formatPercent(stats.averageWmape)}</CardTitle></CardHeader><CardContent className="text-xs text-muted-foreground">{stats.qualityRunCount > 0 ? `Across ${stats.qualityRunCount} validated base runs; lower is better` : "No persisted validation metrics in this report scope"}</CardContent></Card>
                     <Card className="gap-2 py-2"><CardHeader><CardDescription>Scenarios</CardDescription><CardTitle>{stats.scenarioCount}</CardTitle></CardHeader><CardContent className="text-xs text-muted-foreground">Edited child runs</CardContent></Card>
                     <Card className="gap-2 py-2"><CardHeader><CardDescription>High Error Series</CardDescription><CardTitle>{stats.highErrorSeries ?? "-"}</CardTitle></CardHeader><CardContent className="text-xs text-muted-foreground">Per-series wMAPE at or above 30% across base runs</CardContent></Card>
                     <Card className="gap-2 py-2"><CardHeader><CardDescription>Assumption Impact</CardDescription><CardTitle>{stats.assumptionsAffected ?? "-"}</CardTitle></CardHeader><CardContent className="text-xs text-muted-foreground">{formatNumber(stats.assumptionDelta)} units · {stats.assumptionRevenueDelta === null ? "-" : `$${formatNumber(stats.assumptionRevenueDelta, 2)}`} revenue changed</CardContent></Card>
-                </div>
+                </div>}
 
                 <div className="rounded-lg border p-4 space-y-3">
                     <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-5 gap-2">
@@ -547,12 +521,12 @@ export const ReportsPage = () => {
                     <div className="flex items-center justify-between gap-2 flex-wrap">
                         <div className="flex items-center gap-2 w-full md:w-auto">
                             <Input className="w-full md:w-[280px]" placeholder="Report name" value={reportName} onChange={(e) => setReportName(e.target.value)} />
-                            <Button onClick={() => void handleSaveReport(false)} disabled={!reportName.trim() || isSaving}>
+                            <Button onClick={() => void handleSaveReport(false)} disabled={!reportName.trim() || isSaving || isLoading || Boolean(error)}>
                                 <Save className="h-4 w-4 mr-2" />
                                 {activeReportId ? "Update Report" : "Save New Report"}
                             </Button>
                             {activeReportId ? (
-                                <Button variant="outline" onClick={() => void handleSaveReport(true)} disabled={!reportName.trim() || isSaving}>
+                                <Button variant="outline" onClick={() => void handleSaveReport(true)} disabled={!reportName.trim() || isSaving || isLoading || Boolean(error)}>
                                     <CopyPlus className="h-4 w-4 mr-2" />
                                     Save as New
                                 </Button>
@@ -567,10 +541,10 @@ export const ReportsPage = () => {
                             </Button>
                         </div>
                         <div className="flex items-center gap-2">
-                            <Button variant="outline" size="icon" onClick={fetchRuns} disabled={isLoading} aria-label="Refresh">
+                            <Button variant="outline" size="icon" onClick={() => setRefresh(value => value + 1)} disabled={isLoading} aria-label="Refresh">
                                 <RefreshCw className={`h-4 w-4 ${isLoading ? "animate-spin" : ""}`} />
                             </Button>
-                            <Button variant="outline" size="icon" onClick={() => setExportRows(filteredRows)} disabled={filteredRows.length === 0} aria-label="Export reports">
+                            <Button variant="outline" size="icon" onClick={() => setExportRows(filteredRows)} disabled={isLoading || Boolean(error) || filteredRows.length === 0} aria-label="Export reports">
                                 <Download className="h-4 w-4" />
                             </Button>
                         </div>
@@ -579,7 +553,7 @@ export const ReportsPage = () => {
                     {saveMessage ? <p className="text-sm text-muted-foreground">{saveMessage}</p> : null}
                 </div>
 
-                <div className="grid gap-4 xl:grid-cols-[1.3fr_1fr]">
+                {!isLoading && !error && <div className="grid gap-4 xl:grid-cols-[1.3fr_1fr]">
                     <Card>
                         <CardHeader>
                             <CardTitle className="flex items-center gap-2 text-lg">
@@ -631,11 +605,11 @@ export const ReportsPage = () => {
                             </div>
                         </CardContent>
                     </Card>
-                </div>
+                </div>}
 
-                {error ? (
+                {isLoading ? <p role="status" className="text-sm text-muted-foreground">Loading report history…</p> : error ? (
                     <div className="rounded-md border border-destructive/40 bg-destructive/5 p-4 text-sm text-destructive">
-                        Failed to load reports. {error}
+                        Failed to load reports. {error} <Button variant="link" onClick={() => setRefresh(value => value + 1)}>Retry</Button>
                     </div>
                 ) : filteredRows.length === 0 ? (
                     <div className="rounded-md border bg-muted/30 p-8 text-center">
@@ -664,7 +638,7 @@ export const ReportsPage = () => {
                                 </TableRow>
                             </TableHeader>
                             <TableBody>
-                                {filteredRows.map((row) => (
+                                {filteredRows.slice(0, visibleLimit).map((row) => (
                                     <TableRow key={row.runId}>
                                         <TableCell className="font-medium">
                                             <div>{row.runId}</div>
@@ -714,7 +688,10 @@ export const ReportsPage = () => {
                 )}
 
                 <div className="text-sm text-muted-foreground">
-                    Showing {filteredRows.length} of {rows.length} runs
+                    {!isLoading && !error && <>
+                        Showing {Math.min(visibleLimit, filteredRows.length)} of {rows.length} runs
+                        {visibleLimit < filteredRows.length && <Button variant="link" onClick={() => setVisibleLimit(n => n + 100)}>Show more runs ({filteredRows.length} match)</Button>}
+                    </>}
                 </div>
                 {exportRows && (
                     <ReportDownloadDialog target={{ kind: "runs", rows: exportRows }} onClose={() => setExportRows(null)} />

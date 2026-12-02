@@ -96,14 +96,16 @@ test("signals API calculates the requested dashboard and replenishment horizons"
     sku: "001", store: "North", forecast: 2, date: date(i),
   }))
   const data = {
-    getSKUsMetadata: { result: { "001::North": {} } },
-    getDailyForecasts: { result: dailyRows },
-    getMergedSkuForecastValues: { result: { items: [] } },
+    getSKUsMetadata: { status: "success", result: { "001::North": {} } },
+    getDailyForecasts: { status: "success", result: dailyRows },
+    getMergedSkuForecastValues: { status: "empty", result: { items: [] } },
   }
+  globalThis.dashboardSignalFixture = data
+  t.after(() => { delete globalThis.dashboardSignalFixture })
   const stubs = new Map([
     ["next/server", "export const NextResponse = Response"],
-    ["@/lib/appsync", `export const appsyncRequest = () => (${JSON.stringify({ data })})`],
-    ["@/lib/server-auth", 'export const getAuthenticatedApiContext = () => ({ idToken: "fixture", tokenCtx: { tenantId: "test" }, cookiesToSet: [] })'],
+    ["@/lib/appsync", "export const appsyncRequest = () => ({data: globalThis.dashboardSignalFixture})"],
+    ["@/lib/server-auth", 'export const getAuthenticatedApiContext = () => ({ idToken: "fixture", tokenCtx: { tenantId: "test" }, cookiesToSet: [] }); export const withAuthCookies = res => res'],
     ["@/lib/inventory-snapshot", 'export const loadInventorySnapshot = () => ({ rows: [] }); export const buildInventorySeriesKey = (sku, store) => sku + "::" + store'],
   ])
   const hook = registerHooks({ resolve(specifier, context, next) {
@@ -120,4 +122,48 @@ test("signals API calculates the requested dashboard and replenishment horizons"
     assert.equal(result.horizonDays, expected)
     assert.equal(result.items[0].horizonDemand, 2 * expected)
   }
+  const { GET: monthly } = await import("../app/api/get-monthly-totals/route.ts")
+  const monthlyRequest = new Request("https://example.test/api/get-monthly-totals")
+  data.getMonthlyTotals = {status: "success", result: { totalRevenue: {value: 1234}, newCustomers: {value: 999} }}
+  for (const artifact of ["getMergedSkuForecastValues", "getSKUsMetadata", "getDailyForecasts"]) {
+    const valid = data[artifact]
+    data[artifact] = { status: "error", result: {} }
+    const response = await GET(new Request("https://example.test/api/get-replenishment-signals"))
+    assert.equal(response.status, 503)
+    assert.equal((await response.json()).error, "replenishment_data_unavailable")
+    const totals = (await (await monthly(monthlyRequest)).json()).result
+    assert.equal(totals.stockoutRiskSkus.value, null)
+    assert.equal(totals.totalRevenue.value, 1234)
+    data[artifact] = valid
+  }
+  data.getDailyForecasts = {status: "error", result: {}}
+  data.getMergedSkuForecastValues = {status: "success", result: {items: [
+    {sku: "001", store: "North", periods: [date(0)], forecastBaseline: {[date(0)]: 0}},
+  ]}}
+  const riskItems = async () => (await (await GET(new Request("https://example.test/api/get-replenishment-signals"))).json()).result.items
+  assert.equal((await riskItems())[0].risk, "Healthy")
+  assert.equal((await (await monthly(monthlyRequest)).json()).result.stockoutRiskSkus.value, 0)
+  data.getDailyForecasts = {status: "empty", result: {}}
+  data.getSKUsMetadata.result["002::North"] = {}
+  const missingDemand = (await riskItems()).find(item => item.sku === "002")
+  assert.equal(missingDemand.risk, "Unavailable")
+  assert.equal(missingDemand.recommendedReorderQty, null)
+  assert.equal((await (await monthly(monthlyRequest)).json()).result.stockoutRiskSkus.assessedCount, 1)
+})
+
+test("risk coverage is independent of ABC and preserves forecasts for unassessed series", () => {
+  const metadata = Object.fromEntries(["A", "B", "C"].map(sku => [sku, { ABCclass: sku, store: "East" }]))
+  const daily = Object.keys(metadata).map(sku => ({ sku, store: "East", date: date(0), forecast: 7 }))
+  const view = (signals, risk = "all") => buildDashboardView(metadata, daily, signals, [], { store: "East", risk, days: 7 }, date(0))
+  const missing = view([])
+  assert.deepEqual(missing.rows.map(row => [row.abcClass, row.riskLevel]), [["A","Unavailable"], ["B","Unavailable"], ["C","Unavailable"]])
+  assert.equal(missing.chart[0].forecast, 21)
+  assert.equal(missing.assessed, 0)
+  assert.equal(missing.unassessed, 3)
+  const partial = [{ sku: "A", store: "East", risk: "Healthy" }, { sku: "C", store: "East", risk: "unexpected" }]
+  assert.equal(view(partial).assessed, 1)
+  assert.equal(view(partial).unassessed, 2)
+  assert.deepEqual(view(partial, "low").rows.map(row => row.sku), ["A"])
+  assert.equal(view(partial, "high").rows.length, 0)
+  assert.equal(view([{ sku: "B", store: "East", risk: "Low" }], "low").rows[0].sku, "B")
 })

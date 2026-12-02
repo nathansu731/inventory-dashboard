@@ -98,13 +98,15 @@ Main sections:
 How the filters work
 
 - The horizon is 7, 14, 21 or 30 calendar days, starting at the first available forecast date on or after today (UTC). For an entirely historical portfolio, it starts at the earliest available forecast date. Every store uses the same window. Missing dates stay missing, and a recorded zero counts as a zero-forecast day.
-- Store and risk select SKU/store pairs for the tiles, chart, table, SKU details and replenishment exceptions. High Risk includes Critical and High. Low Risk includes Healthy and Low. When a series lacks a replenishment signal, ABC classes A, B and C supply the existing High, Medium and Low fallback respectively. A series with neither signal nor class appears under All Risk Levels.
+- Store and risk select SKU/store pairs for the tiles, chart, table, SKU details and replenishment exceptions. High Risk includes Critical and High. Low Risk includes Healthy and Low. A pair without an assessed signal displays **Unavailable** under All Risk Levels and keeps its forecast. The notice gives the number of unassessed pairs. High-Risk Replenishment counts assessed pairs and displays a dash when none can be assessed. After a signals outage, **Retry stock risk** reloads the current horizon. ABC remains the separate sales classification.
 - The two store selectors stay in sync. Table search narrows the rows and CSV export. **Reset Filters** clears the search and restores the three filter defaults in the current view.
 - **Total Series** counts matching SKU/store pairs. **Top Store Exposure** sums forecast units across those pairs per store. **Forecasting Accuracy** uses historical validation for the selected series, weighted by actual volume where available, with matched historical actuals and forecasts as a fallback. A selection without measurable accuracy displays a dash. Run notifications and the portfolio provenance badge describe the wider portfolio.
 
 The dashboard reads daily forecasts, SKU metadata, report validation and merged forecast values. It requests live replenishment signals for the chosen horizon at `/api/get-replenishment-signals?horizon=N`. The same endpoint also accepts 60 days for the replenishment shortlist. [Filter calculations](../lib/dashboard-view.ts) · [Dashboard controls](../components/dashboard/dashboard.tsx) · [Signals endpoint](../app/api/get-replenishment-signals/route.ts)
 
 ### 3. Overview
+
+**Stockout Risk SKUs** counts High and Critical SKU/store pairs over 30 days. The percentage is their share of assessed pairs. An unavailable signal source leaves the metric blank and the Stock Risk and Priority Actions tabs identify the outage. Forecast quality actions remain available when their data loads.
 
 Route:
 - `/overview`
@@ -224,7 +226,7 @@ Main purpose:
 - share a shortlist with its run, horizon, search, store and risk filters in the URL. Horizon choices are 14, 30 and 60 days, with 30 as the default.
 
 Main sections:
-- risk summary cards
+- risk summary cards based on live signals. An unavailable source shows a retry action and withholds the shortlist and its quantities.
 - stock coverage, a provider report guide and a direct link to the Inventory Snapshot tab
 - **Enter stock counts** searches all pairs from the selected run. **Add count** or **Update count** opens the row directly. The common date applies to entered quantities in this batch. A blank field keeps the old value.
 - `PATCH /api/inventory-snapshot` validates run membership, checks the stock version and merges exact SKU/store counts. A conflict keeps the draft and asks the user to reload the latest values. The shortlist updates after save.
@@ -234,9 +236,7 @@ Main sections:
 - detail dialog
 
 Primary data:
-- `replenishment_signals.json`
-- inventory snapshot metadata
-- metadata and daily forecast fallback where needed
+- the live signals API uses SKU metadata, adjustment-aware forecasts, legacy daily rows and the current inventory snapshot. Missing demand for one pair keeps that pair available for count entry with **Unavailable** risk. A measured zero-demand window remains distinct.
 
 Main frontend area:
 - `components/replenishments/replenishments-page.tsx`
@@ -247,7 +247,7 @@ Route:
 - `/reports`
 
 Main purpose:
-- compare runs
+- compare every eligible run from the paginated history API. The table initially displays up to 100 matching runs. **Show more runs** expands the table. Counts, saved snapshots and exports cover the entire matching set. A failed history page offers **Retry** and disables saving and exporting until the complete list loads.
 - inspect run quality and scenario history
 - save report definitions
 - choose **Export reports** to download the runs matching the active search, status, model and date filters. The file-type picker offers JSON, CSV and PDF. CSV keeps the run comparison columns, JSON contains structured run rows, and PDF shows the details and metrics for each run.

@@ -40,7 +40,6 @@ type MonthlyTotalsResult = {
   totalRevenue?: MonthlyMetric
   stockoutRiskSkus?: MonthlyMetric
   forecastWmape?: MonthlyMetric
-  newCustomers?: MonthlyMetric
   activeAccounts?: MonthlyMetric
   growthRate?: MonthlyMetric
   revenueCoverage?: RevenueCoverage
@@ -209,21 +208,16 @@ export function SectionCards() {
           <CardHeader>
             <CardDescription>Stockout Risk SKUs</CardDescription>
             <CardTitle className="text-2xl font-semibold tabular-nums @[250px]/card:text-3xl">
-              {formatValue(data?.stockoutRiskSkus?.value ?? data?.newCustomers?.value)}
+              {formatValue(data?.stockoutRiskSkus?.value)}
             </CardTitle>
-            <CardAction>
-              <Badge variant="outline">
-                <TrendIcon status={data?.stockoutRiskSkus?.status ?? data?.newCustomers?.status} />
-                {formatPercent(data?.stockoutRiskSkus?.variance ?? data?.newCustomers?.variance)}
-              </Badge>
-            </CardAction>
+            {typeof data?.stockoutRiskSkus?.variance === "number" && <CardAction>
+              <Badge variant="outline">{formatPercent(Math.abs(data.stockoutRiskSkus.variance))} of assessed series</Badge>
+            </CardAction>}
           </CardHeader>
           <CardFooter className="flex-col items-start gap-1.5 text-sm">
-            <div className="line-clamp-1 flex gap-2 font-medium">
-              Critical/high risk SKU trend <TrendIcon status={data?.stockoutRiskSkus?.status ?? data?.newCustomers?.status} />
-            </div>
             <div className="text-muted-foreground">
-              Near-term replenishment exposure
+              {isMonthlyTotalsLoading ? "Loading stock risk…" : data?.stockoutRiskSkus?.value == null
+                ? "Stock risk is unavailable." : "SKU and store pairs with High or Critical replenishment risk."}
             </div>
           </CardFooter>
         </Card>

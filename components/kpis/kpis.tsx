@@ -273,7 +273,7 @@ const describeAction = (row: RiskRow) => {
     if (row.risk === "High" && row.wmape >= 25) return "Replenish and review override"
     if (row.wmape >= 30) return "Review forecast override"
     if (row.risk === "High" || row.risk === "Medium") return "Monitor replenishment risk"
-    return "Monitor only"
+    return row.risk === "Unavailable" ? "Check stock risk" : "Monitor only"
 }
 
 const hasStockoutSoon = (value?: string | null) => {
@@ -415,7 +415,7 @@ export const Kpis = () => {
                     mae: toFiniteNumber(item.metrics?.mae, 0),
                     rmse: toFiniteNumber(item.metrics?.rmse, 0),
                     windows: toFiniteNumber(item.windows, 0),
-                    risk: replenishment?.risk ?? "Healthy",
+                    risk: replenishment?.risk ?? "Unavailable",
                     daysOfCover: typeof replenishment?.daysOfCover === "number" && Number.isFinite(replenishment.daysOfCover)
                         ? replenishment.daysOfCover
                         : null,

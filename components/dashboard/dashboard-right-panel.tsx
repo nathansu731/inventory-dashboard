@@ -17,6 +17,7 @@ type DashboardRightPanelProps = {
     getAlertIcon: (type: string) => "🔴" | "🟡" | "🔵" | "ℹ️"
     alerts: DashboardAlert[]
     exceptions: ReplenishmentException[]
+    riskNotice: string | null
     onResetSearch: () => void
     categories: string[]
     timeRange: "7days" | "14days" | "21days" | "30days"
@@ -31,6 +32,7 @@ export const DashboardRightPanel = ({
     getAlertIcon,
     alerts,
     exceptions,
+    riskNotice,
     onResetSearch,
     categories,
     timeRange,
@@ -116,7 +118,7 @@ export const DashboardRightPanel = ({
                     <div className="space-y-3">
                         {exceptions.length === 0 ? (
                             <Card className="p-4 bg-muted/30">
-                                <p className="text-sm font-medium text-gray-900">No active exceptions</p>
+                                <p className="text-sm font-medium text-gray-900">{riskNotice || "No active exceptions"}</p>
                                 <p className="text-xs text-gray-500 mt-1">Exceptions will appear here when forecast, replenishment, or run issues need attention.</p>
                             </Card>
                         ) : (

@@ -136,30 +136,18 @@ Important:
 
 ## Testing The Webhook
 
-After setting `STRIPE_SECRET_KEY` and `STRIPE_WEBHOOK_SECRET` in the target environment:
+Use a dedicated workspace with a Stripe test-mode customer, price IDs, signing secret and dashboard deployment in the same environment.
 
-1. Redeploy the dashboard.
-2. Use Stripe `Send test event`.
-3. Test:
-   - `checkout.session.completed`
-   - `customer.subscription.updated`
-   - `invoice.payment_failed`
-
-Expected result:
-
-- Stripe receives `2xx`
-- the webhook route accepts the signature
-- tenant / entitlement / Cognito subscription state updates
+1. Complete a paid checkout and confirm the plan, SKU allowance and Stripe subscription ID in the workspace.
+2. Change the price, then cancel the subscription. Resend the earlier update and completed checkout from Stripe’s event history. Reopen the original checkout success URL as the workspace admin. The workspace should still show Free and its 100 monthly SKU-runs.
+3. Buy a replacement subscription on the same customer. Resend the first subscription’s deletion. Verify the replacement plan and allowances, its subscription ID and a successful webhook delivery.
+4. Check both DynamoDB records and refresh the account page. The signed route requires a real test-mode subscription linked to that workspace so it can read the current state during replay.
 
 ## Subscription State Sync
 
-The webhook updates:
+Both the signed webhook and the authenticated checkout return list the customer’s current subscriptions, including canceled ones. They verify workspace ownership and use the configured price ID first, with current Stripe subscription or price metadata for legacy terms. For multiple eligible subscriptions, active and trialing take precedence, followed by past due and unpaid. Within a group the newest creation time wins, with subscription ID breaking ties. After the last subscription is canceled or expires incomplete, the workspace returns to Free. [Stripe event ordering](https://docs.stripe.com/webhooks#event-ordering) · [Stripe subscriptions API](https://docs.stripe.com/api/subscriptions/list)
 
-- Cognito custom attributes
-- tenant billing state in DynamoDB
-- entitlements records
-
-That behavior is implemented in [app/api/stripe/webhook/route.ts](/Users/aroshasumanaweera/Projects/ARKForecasting/inventory-dashboard/app/api/stripe/webhook/route.ts:242).
+The dashboard reads the tenant’s billing revision before querying Stripe, then updates the tenant and puts its plan allowances in one conditional DynamoDB transaction. A conflicting writer reads Stripe again. Failed reads and writes return an error so Stripe can retry webhooks. Existing tenants acquire their first billing revision on the next successful sync. Cognito attributes mirror the committed tenant state on a best-effort basis. Verify that the deployed dashboard identity can read the tenant and perform the transactional update and put against the configured tenant and entitlement tables. [Reconciliation](../lib/billing-sync.ts) · [Signed webhook](../app/api/stripe/webhook/route.ts) · [Checkout return](../app/api/billing/reconcile/route.ts) · [Replay and concurrency tests](../tests/billing-reconciliation.test.mjs)
 
 ## Pricing Flexibility
 
@@ -196,7 +184,7 @@ The product does not create Stripe trials. New accounts start on the application
    `STRIPE_WEBHOOK_SECRET`
 7. Run dashboard env validation.
 8. Redeploy.
-9. Send Stripe test events.
+9. Complete the test-mode replay above in its dedicated environment before enabling paid customer traffic.
 
 ## Safe Handling Notes
 

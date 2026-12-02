@@ -5,7 +5,7 @@ import {
   type ForecastMetadataEntry,
 } from "@/lib/forecast-metadata"
 import { resolveWmape } from "@/lib/forecast-metrics"
-import type { ReplenishmentRiskTier } from "@/lib/replenishments"
+import { hasReplenishmentRisk, type ReplenishmentRiskTier } from "@/lib/replenishments"
 
 export type DailyForecast = {
   sku: string
@@ -58,7 +58,7 @@ const keyFor = (row: { sku?: string; store?: string }) => buildForecastSeriesKey
 export function buildDashboardView(
   metadata: Record<string, ForecastMetadataEntry>,
   daily: DailyForecast[],
-  signals: DashboardSignal[],
+  signals: (Omit<DashboardSignal, "risk"> & { risk?: ReplenishmentRiskTier | "Low" })[],
   forecastItems: ForecastMetricItem[],
   filters: Filters,
   today = new Date().toISOString().slice(0, 10),
@@ -76,17 +76,26 @@ export function buildDashboardView(
   }
   for (const row of daily) if (row.sku) addSeries(row.sku, row.store)
   for (const item of forecastItems) if (item.sku) addSeries(item.sku, item.store)
-  for (const signal of signals) if (signal.sku) addSeries(signal.sku, signal.store).signal = signal
+  for (const signal of signals) {
+    if (!signal?.sku) continue
+    const entry = addSeries(signal.sku, signal.store)
+    if (signal.risk === "Low") entry.signal = { ...signal, risk: "Healthy" }
+    else if (hasReplenishmentRisk(signal)) entry.signal = signal
+  }
 
   const stores = new Set<string>()
   const keys = new Set<string>()
   const matched = []
+  let assessed = 0
+  let unassessed = 0
   for (const entry of series.values()) {
     stores.add(entry.store)
     const abc = entry.metadata?.ABCclass
-    const riskLevel = entry.signal?.risk ?? (abc === "A" ? "High" : abc === "B" ? "Medium" : abc === "C" ? "Low" : "Unknown")
+    const riskLevel = entry.signal?.risk ?? "Unavailable"
     const riskGroup = riskLevel === "Critical" ? "high" : riskLevel === "Healthy" ? "low" : riskLevel.toLowerCase()
     if (filters.store !== "all" && filters.store !== entry.store) continue
+    if (riskLevel === "Unavailable") unassessed++
+    else assessed++
     if (filters.risk !== "all" && filters.risk !== riskGroup) continue
     keys.add(entry.seriesKey)
     matched.push({ ...entry, abcClass: abc ?? "—", forecastMethod: entry.metadata?.forecastMethod ?? "—", riskLevel })
@@ -124,7 +133,7 @@ export function buildDashboardView(
     if (row.forecastDemand !== null) storeTotals.set(row.store, (storeTotals.get(row.store) ?? 0) + row.forecastDemand)
   }
   const topStore = [...storeTotals].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0]
-  return { stores: [...stores].sort(), rows, chart, bySeries, keys, start, end, topStore }
+  return { assessed, unassessed, stores: [...stores].sort(), rows, chart, bySeries, keys, start, end, topStore }
 }
 
 export function dashboardWmape(

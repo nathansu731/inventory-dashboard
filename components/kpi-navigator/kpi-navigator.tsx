@@ -249,7 +249,7 @@ const buildValidationRows = (
             mae: toFiniteNumber(item.metrics?.mae, 0),
             rmse: toFiniteNumber(item.metrics?.rmse, 0),
             windows: toFiniteNumber(item.windows, 0),
-            risk: replenishment?.risk ?? "Healthy",
+            risk: replenishment?.risk ?? "Unavailable",
             daysOfCover: typeof replenishment?.daysOfCover === "number" && Number.isFinite(replenishment.daysOfCover)
                 ? replenishment.daysOfCover
                 : null,

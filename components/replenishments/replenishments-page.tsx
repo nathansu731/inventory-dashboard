@@ -17,7 +17,8 @@ import {
 } from "lucide-react"
 import { fetchForecastResult } from "@/lib/forecasting"
 import {
-  buildReplenishmentRows,
+  hasReplenishmentRisk,
+  isAtRisk,
   type ReplenishmentRiskTier,
   type ReplenishmentRow,
   summarizeReplenishment,
@@ -39,20 +40,6 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { useForecastCopilot } from "@/components/copilot/forecast-copilot-provider"
 import { ForecastRunSelector } from "@/components/forecasts/forecast-run-selector"
 import { buildRunScopedUrl, fetchForecastRuns, selectDefaultForecastRun, type ForecastRunOption } from "@/lib/forecast-runs"
-
-type SkuMetadata = {
-  store?: string
-  skuDesc?: string
-  ABCclass?: string
-  ABCpercentage?: number
-}
-
-type DailyForecast = {
-  sku: string
-  store?: string
-  date: string
-  forecast: number
-}
 
 type ReplenishmentSignalItem = {
   seriesKey?: string
@@ -104,6 +91,7 @@ const formatDate = (value: string | null) => {
 }
 
 const riskClassName = (risk: ReplenishmentRiskTier) => {
+  if (risk === "Unavailable") return "border-slate-200 text-slate-600"
   if (risk === "Critical") return "bg-red-100 text-red-800 border-red-200"
   if (risk === "High") return "bg-orange-100 text-orange-800 border-orange-200"
   if (risk === "Medium") return "bg-yellow-100 text-yellow-800 border-yellow-200"
@@ -169,61 +157,46 @@ export const ReplenishmentsPage = () => {
       setError(null)
 
       try {
-        const [signals, metadata, dailyForecasts] = await Promise.all([
-          fetchForecastResult<ReplenishmentSignalResult>(buildRunScopedUrl(`/api/get-replenishment-signals?horizon=${horizonDays}`, selectedRunId), signal),
-          fetchForecastResult<Record<string, SkuMetadata>>(buildRunScopedUrl("/api/get-skus-metadata", selectedRunId), signal),
-          fetchForecastResult<DailyForecast[]>(buildRunScopedUrl("/api/get-daily-forecasts", selectedRunId), signal),
-        ])
-
+        const signals = await fetchForecastResult<ReplenishmentSignalResult>(
+          buildRunScopedUrl(`/api/get-replenishment-signals?horizon=${horizonDays}`, selectedRunId), signal
+        )
         if (signal.aborted) return
-        const signalItems = Array.isArray(signals?.items) ? signals.items : []
-        if (signalItems.length > 0) {
-          const mappedRows: ReplenishmentRow[] = signalItems.map((item) => ({
-            seriesKey: item.seriesKey || `${item.sku}::${item.store || "Unknown"}`,
-            sku: item.sku,
-            skuDesc: item.skuDesc || "N/A",
-            store: item.store || "Unknown",
-            abcClass: item.abcClass || "C",
-            avgDailyDemand: Number(item.avgDailyDemand ?? 0),
-            horizonDemand: Number(item.horizonDemand ?? 0),
-            estimatedOnHand: Number(item.onHand ?? 0),
-            onHandSource: item.onHandSource || "unknown",
-            daysOfCover: typeof item.daysOfCover === "number" && Number.isFinite(item.daysOfCover) ? item.daysOfCover : null,
-            predictedStockoutDate: item.predictedStockoutDate ?? null,
-            reorderByDate: item.reorderByDate ?? null,
-            recommendedReorderQty: item.recommendedReorderQty ?? null,
-            policySource: item.policySource, inventoryAsOf: item.inventoryAsOf, forecastCutoff: item.forecastCutoff,
-            windowStart: item.windowStart, windowEnd: item.windowEnd,
-            leadTimeDays: Number(item.leadTimeDays ?? 0),
-            safetyStockDays: Number(item.safetyStockDays ?? 0),
-            risk: item.risk || "Healthy",
-            reason: item.reason || "No risk explanation available.",
-          }))
-          const sortedRows = [...mappedRows].sort((a, b) => {
-            const rank = (risk: ReplenishmentRiskTier) =>
-              risk === "Critical" ? 4 : risk === "High" ? 3 : risk === "Medium" ? 2 : 1
-            const byRisk = rank(b.risk) - rank(a.risk)
-            if (byRisk !== 0) return byRisk
-            if (!a.predictedStockoutDate && !b.predictedStockoutDate) return a.seriesKey.localeCompare(b.seriesKey)
-            if (!a.predictedStockoutDate) return 1
-            if (!b.predictedStockoutDate) return -1
-            return a.predictedStockoutDate.localeCompare(b.predictedStockoutDate)
-          })
-          setRows(sortedRows)
-          setInventoryCoverage(signals?.inventoryCoverage || null)
-          return
-        }
-
-        if (!metadata || !dailyForecasts) {
-          setRows([])
-          setInventoryCoverage(null)
-          setError("Could not load replenishment data.")
-          return
-        }
-
-        const computedRows = buildReplenishmentRows(metadata, dailyForecasts, Number(horizonDays))
-        setRows(computedRows)
-        setInventoryCoverage(null)
+        if (!Array.isArray(signals?.items)) throw new Error("missing_replenishment_signals")
+        const signalItems = signals.items
+        if (!signalItems.every(hasReplenishmentRisk)) throw new Error("incomplete_replenishment_signals")
+        const mappedRows: ReplenishmentRow[] = signalItems.map((item) => ({
+          seriesKey: item.seriesKey || `${item.sku}::${item.store || "Unknown"}`,
+          sku: item.sku,
+          skuDesc: item.skuDesc || "N/A",
+          store: item.store || "Unknown",
+          abcClass: item.abcClass || "C",
+          avgDailyDemand: Number(item.avgDailyDemand ?? 0),
+          horizonDemand: Number(item.horizonDemand ?? 0),
+          estimatedOnHand: Number(item.onHand ?? 0),
+          onHandSource: item.onHandSource || "unknown",
+          daysOfCover: typeof item.daysOfCover === "number" && Number.isFinite(item.daysOfCover) ? item.daysOfCover : null,
+          predictedStockoutDate: item.predictedStockoutDate ?? null,
+          reorderByDate: item.reorderByDate ?? null,
+          recommendedReorderQty: item.recommendedReorderQty ?? null,
+          policySource: item.policySource, inventoryAsOf: item.inventoryAsOf, forecastCutoff: item.forecastCutoff,
+          windowStart: item.windowStart, windowEnd: item.windowEnd,
+          leadTimeDays: Number(item.leadTimeDays ?? 0),
+          safetyStockDays: Number(item.safetyStockDays ?? 0),
+          risk: item.risk,
+          reason: item.reason || "No risk explanation available.",
+        }))
+        const sortedRows = [...mappedRows].sort((a, b) => {
+          const rank = (risk: ReplenishmentRiskTier) =>
+            risk === "Critical" ? 4 : risk === "High" ? 3 : risk === "Medium" ? 2 : 1
+          const byRisk = rank(b.risk) - rank(a.risk)
+          if (byRisk !== 0) return byRisk
+          if (!a.predictedStockoutDate && !b.predictedStockoutDate) return a.seriesKey.localeCompare(b.seriesKey)
+          if (!a.predictedStockoutDate) return 1
+          if (!b.predictedStockoutDate) return -1
+          return a.predictedStockoutDate.localeCompare(b.predictedStockoutDate)
+        })
+        setRows(sortedRows)
+        setInventoryCoverage(signals?.inventoryCoverage || null)
       } catch {
         if (signal.aborted) return
         setRows([])
@@ -285,12 +258,14 @@ export const ReplenishmentsPage = () => {
   const estimatedInventoryCount = inventoryCoverage?.estimatedCount ?? Math.max(0, rows.length - providedInventoryCount)
 
   const demandAtRisk = useMemo(
-    () => filteredRows.filter((row) => row.risk !== "Healthy").reduce((sum, row) => sum + row.horizonDemand, 0),
+    () => filteredRows.filter((row) => isAtRisk(row.risk)).reduce((sum, row) => sum + row.horizonDemand, 0),
     [filteredRows]
   )
 
+  const unassessedCount = filteredRows.filter(row => row.risk === "Unavailable").length
+  const noAssessedRows = unassessedCount > 0 && unassessedCount === filteredRows.length
   const aClassAtRisk = useMemo(
-    () => filteredRows.filter((row) => row.abcClass === "A" && row.risk !== "Healthy").length,
+    () => filteredRows.filter((row) => row.abcClass === "A" && isAtRisk(row.risk)).length,
     [filteredRows]
   )
 
@@ -329,7 +304,7 @@ export const ReplenishmentsPage = () => {
 
   const topSuggestions = useMemo(() => {
     return filteredRows
-      .filter((row) => row.risk !== "Healthy" && row.recommendedReorderQty !== null && row.recommendedReorderQty > 0)
+      .filter((row) => isAtRisk(row.risk) && row.recommendedReorderQty !== null && row.recommendedReorderQty > 0)
       .slice(0, 5)
   }, [filteredRows])
 
@@ -351,7 +326,7 @@ export const ReplenishmentsPage = () => {
             <div className="flex items-start gap-2">
               <CircleAlert className="mt-0.5 h-4 w-4 shrink-0" />
               <p>
-                {loading ? "Loading stock coverage…" : providedInventoryCount > 0 && estimatedInventoryCount === 0
+                {loading ? "Loading stock coverage…" : error ? "Stock coverage is unavailable." : providedInventoryCount > 0 && estimatedInventoryCount === 0
                   ? "Inventory snapshot is connected for all forecasted SKU-location pairs. Replenishment signals are based on provided stock-on-hand and forecast demand."
                   : providedInventoryCount > 0
                     ? `Inventory snapshot covers ${providedInventoryCount} SKU-location pairs. ${estimatedInventoryCount} pair(s) still use forecast-derived stock estimates.`
@@ -383,39 +358,42 @@ export const ReplenishmentsPage = () => {
               setStockRevision(value => value + 1)
             }} />}
 
-        <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
+        {!loading && !error && unassessedCount > 0 && <p role="status" className="text-sm text-muted-foreground">
+          Stock risk is unavailable for {unassessedCount} of {filteredRows.length} SKU/store pairs in this selection.
+        </p>}
+        {!loading && !error && <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
           <Card className="gap-2 py-2">
             <CardHeader>
               <CardDescription>At-Risk SKUs</CardDescription>
-              <CardTitle className="text-2xl">{summary.atRisk}</CardTitle>
+              <CardTitle className="text-2xl">{noAssessedRows ? "—" : summary.atRisk}</CardTitle>
             </CardHeader>
             <CardContent className="text-xs text-muted-foreground">Critical + High + Medium risk rows</CardContent>
           </Card>
           <Card className="gap-2 py-2">
             <CardHeader>
               <CardDescription>Critical Risk</CardDescription>
-              <CardTitle className="text-2xl text-red-700">{summary.critical}</CardTitle>
+              <CardTitle className="text-2xl text-red-700">{noAssessedRows ? "—" : summary.critical}</CardTitle>
             </CardHeader>
             <CardContent className="text-xs text-muted-foreground">Immediate replenishment attention</CardContent>
           </Card>
           <Card className="gap-2 py-2">
             <CardHeader>
               <CardDescription>Stockouts in 7 Days</CardDescription>
-              <CardTitle className="text-2xl">{summary.stockoutIn7Days}</CardTitle>
+              <CardTitle className="text-2xl">{noAssessedRows ? "—" : summary.stockoutIn7Days}</CardTitle>
             </CardHeader>
             <CardContent className="text-xs text-muted-foreground">Based on projected days of cover</CardContent>
           </Card>
           <Card className="gap-2 py-2">
             <CardHeader>
               <CardDescription>Demand Exposure At Risk</CardDescription>
-              <CardTitle className="text-2xl">{formatNumber(demandAtRisk)}</CardTitle>
+              <CardTitle className="text-2xl">{formatNumber(noAssessedRows ? null : demandAtRisk)}</CardTitle>
             </CardHeader>
             <CardContent className="text-xs text-muted-foreground">Forecast units tied to non-healthy rows</CardContent>
           </Card>
           <Card className="gap-2 py-2">
             <CardHeader>
               <CardDescription>A-Class At Risk</CardDescription>
-              <CardTitle className="text-2xl">{aClassAtRisk}</CardTitle>
+              <CardTitle className="text-2xl">{noAssessedRows ? "—" : aClassAtRisk}</CardTitle>
             </CardHeader>
             <CardContent className="text-xs text-muted-foreground">High-value items requiring attention</CardContent>
           </Card>
@@ -426,7 +404,7 @@ export const ReplenishmentsPage = () => {
             </CardHeader>
             <CardContent className="text-xs text-muted-foreground">Current filter scope</CardContent>
           </Card>
-        </div>
+        </div>}
 
         <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
           {REPLENISHMENT_EXCEPTION_PRESETS.map((preset) => (
@@ -512,7 +490,7 @@ export const ReplenishmentsPage = () => {
               {loading ? (
                 <div className="py-10 text-sm text-muted-foreground">Loading replenishment signals...</div>
               ) : error ? (
-                <div className="py-8 text-sm text-red-700">{error}</div>
+                <div role="alert" className="flex items-center gap-3 py-8 text-sm">{error}<Button variant="outline" size="sm" onClick={() => setStockRevision(n => n + 1)}>Retry</Button></div>
               ) : filteredRows.length === 0 ? (
                 <div className="py-8 text-sm text-muted-foreground">
                   No SKUs found for current filters. Upload data or change filter values.

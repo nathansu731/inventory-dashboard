@@ -15,7 +15,13 @@ type DailyForecast = {
   forecast: number
 }
 
-export type ReplenishmentRiskTier = "Critical" | "High" | "Medium" | "Healthy"
+export type ReplenishmentRiskTier = "Critical" | "High" | "Medium" | "Healthy" | "Unavailable"
+
+export const isAtRisk = (risk: unknown) => risk === "Critical" || risk === "High" || risk === "Medium"
+
+export function hasReplenishmentRisk<T extends { sku?: string; risk?: unknown }>(item: T | null): item is T & { sku: string; risk: ReplenishmentRiskTier } {
+  return Boolean(item?.sku && (isAtRisk(item.risk) || item.risk === "Healthy" || item.risk === "Unavailable"))
+}
 
 export type ReplenishmentRow = {
   seriesKey: string
@@ -228,7 +234,7 @@ export const buildReplenishmentRows = (
     else if (!hasCurrentForecast) hold = "Refresh sales history or extend the forecast to cover the full lead time and safety buffer."
     const daysOfCover = avgDailyDemand > 0 ? effectiveOnHand / avgDailyDemand : null
 
-    const risk = computeRiskTier(daysOfCover, leadTimeDays, safetyStockDays)
+    const risk = !series.length ? "Unavailable" : computeRiskTier(daysOfCover, leadTimeDays, safetyStockDays)
     const predictedStockoutDate =
       !hold && daysOfCover !== null ? toIsoDate(addDays(new Date(windowStart!), Math.max(0, Math.floor(daysOfCover)))) : null
     const policyDemand = policyWindow.reduce((total, row) => total + Math.max(0, row.forecast), 0)
@@ -255,7 +261,7 @@ export const buildReplenishmentRows = (
       leadTimeDays,
       safetyStockDays,
       risk,
-      reason: hold || buildRiskReason(risk, daysOfCover === null ? null : Number(daysOfCover.toFixed(1)), leadTimeDays, safetyStockDays, onHandSource),
+      reason: !series.length ? "Forecast demand is unavailable for this item and location." : hold || buildRiskReason(risk, daysOfCover === null ? null : Number(daysOfCover.toFixed(1)), leadTimeDays, safetyStockDays, onHandSource),
     }
   })
 
@@ -288,7 +294,7 @@ export const summarizeReplenishment = (rows: ReplenishmentRow[]): RiskSummary =>
     if (row.risk === "High") summary.high += 1
     if (row.risk === "Medium") summary.medium += 1
     if (row.risk === "Healthy") summary.healthy += 1
-    if (row.risk !== "Healthy") summary.atRisk += 1
+    if (isAtRisk(row.risk)) summary.atRisk += 1
     if (row.predictedStockoutDate && row.predictedStockoutDate <= threshold) {
       summary.stockoutIn7Days += 1
     }
